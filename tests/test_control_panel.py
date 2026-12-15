@@ -41,9 +41,7 @@ def test_add_and_remove_root_persists_to_config(cfg, tmp_path):
     added = control.add_root(cfg, str(extra))
 
     assert added == str(extra.resolve())
-    assert load_config(cfg.config_path).roots == [
-        p for p in (cfg.roots[0], extra.resolve())
-    ]
+    assert load_config(cfg.config_path).roots == [p for p in (cfg.roots[0], extra.resolve())]
     control.remove_root(cfg, str(extra))
     assert load_config(cfg.config_path).roots == [cfg.roots[0]]
 
@@ -191,8 +189,7 @@ def server(tmp_env):
 
 def _req(url, method="GET", body=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers=headers or {})
+    req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
     try:
         with urllib.request.urlopen(req) as r:
             return r.status, json.loads(r.read() or b"{}")
@@ -206,8 +203,9 @@ def test_post_without_csrf_is_refused(server, tmp_path):
     newdir = tmp_path / "new"
     newdir.mkdir()
 
-    status, body = _req(f"{base}/api/roots", "POST", {"path": str(newdir)},
-                        {"Content-Type": "application/json"})
+    status, body = _req(
+        f"{base}/api/roots", "POST", {"path": str(newdir)}, {"Content-Type": "application/json"}
+    )
 
     assert status == 403
     assert "CSRF" in body["error"]
@@ -219,17 +217,27 @@ def test_prewarm_status_and_stop(server):
 
     status, body = _req(f"{base}/api/prewarm")
     assert status == 200
-    assert body == {"active": False, "stopping": False,
-                    "total": 0, "done": 0, "built": 0, "current": ""}
+    assert body == {
+        "active": False,
+        "stopping": False,
+        "total": 0,
+        "done": 0,
+        "built": 0,
+        "current": "",
+    }
 
     # stop is a write: CSRF-gated like every other POST
-    status, body = _req(f"{base}/api/prewarm/stop", "POST", {},
-                        {"Content-Type": "application/json"})
+    status, body = _req(
+        f"{base}/api/prewarm/stop", "POST", {}, {"Content-Type": "application/json"}
+    )
     assert status == 403
 
-    status, body = _req(f"{base}/api/prewarm/stop", "POST", {},
-                        {"Content-Type": "application/json",
-                         "X-CSRF-Token": handler.csrf_token})
+    status, body = _req(
+        f"{base}/api/prewarm/stop",
+        "POST",
+        {},
+        {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+    )
     assert status == 200
     assert handler.prewarm_stop.is_set()  # pre-warm thread will exit at next check
 
@@ -239,9 +247,12 @@ def test_post_with_csrf_succeeds(server, tmp_path):
     newdir = tmp_path / "extra"
     newdir.mkdir()
 
-    status, body = _req(f"{base}/api/roots", "POST", {"path": str(newdir)},
-                        {"Content-Type": "application/json",
-                         "X-CSRF-Token": handler.csrf_token})
+    status, body = _req(
+        f"{base}/api/roots",
+        "POST",
+        {"path": str(newdir)},
+        {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+    )
 
     assert status == 200, body
     assert str(newdir.resolve()) in [str(r) for r in load_config(cfg.config_path).roots]
@@ -289,9 +300,12 @@ def test_non_loopback_bind_disables_writes(tmp_env, tmp_path):
         assert handler.writable is False
         newdir = tmp_path / "nope"
         newdir.mkdir()
-        status, body = _req(f"{base}/api/roots", "POST", {"path": str(newdir)},
-                            {"Content-Type": "application/json",
-                             "X-CSRF-Token": handler.csrf_token})
+        status, body = _req(
+            f"{base}/api/roots",
+            "POST",
+            {"path": str(newdir)},
+            {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+        )
         assert status == 403
         assert "read-only" in body["error"]
         with urllib.request.urlopen(base + "/") as r:
@@ -303,16 +317,22 @@ def test_non_loopback_bind_disables_writes(tmp_env, tmp_path):
 
 def test_settings_errors_are_reported_as_400(server):
     base, handler, cfg = server
-    status, body = _req(f"{base}/api/roots", "POST", {"path": "/does/not/exist"},
-                        {"Content-Type": "application/json",
-                         "X-CSRF-Token": handler.csrf_token})
+    status, body = _req(
+        f"{base}/api/roots",
+        "POST",
+        {"path": "/does/not/exist"},
+        {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+    )
     assert status == 400
     assert "not a directory" in body["error"]
 
 
 def test_unknown_post_route_is_404(server):
     base, handler, cfg = server
-    status, _ = _req(f"{base}/api/nope", "POST", {},
-                     {"Content-Type": "application/json",
-                      "X-CSRF-Token": handler.csrf_token})
+    status, _ = _req(
+        f"{base}/api/nope",
+        "POST",
+        {},
+        {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+    )
     assert status == 404

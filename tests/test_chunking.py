@@ -37,8 +37,7 @@ def test_no_infinite_loop_on_tiny_chunks():
 
 def test_segment_chunking_preserves_timestamps():
     segments = [
-        {"start": float(i), "end": float(i + 1), "text": f"word{i} " * 50}
-        for i in range(20)
+        {"start": float(i), "end": float(i + 1), "text": f"word{i} " * 50} for i in range(20)
     ]
     chunks = chunk_segments(segments, chunk_tokens=500)
     assert len(chunks) > 1

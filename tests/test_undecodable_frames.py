@@ -36,18 +36,25 @@ def test_undecodable_video_is_flagged_and_gives_up_early(vid, monkeypatch):
     cfg, index, path, fid = vid
     calls = []
     monkeypatch.setattr(
-        video_ex, "extract_frame",
+        video_ex,
+        "extract_frame",
         lambda p, ts, out: calls.append(ts) or None,  # every extraction fails
     )
     client = MagicMock()
 
     result = video_ex.process_video(
-        path, client, vision_model="v", agent_model="a",
-        frames_per_scene=1, frame_workers=4, summarize=False, transcribe=False,
+        path,
+        client,
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        frame_workers=4,
+        summarize=False,
+        transcribe=False,
     )
 
     assert result["frames_undecodable"] is True
-    client.generate.assert_not_called()          # no VLM work attempted
+    client.generate.assert_not_called()  # no VLM work attempted
     assert all(s["captions"] == [] for s in result["scenes"])
     # bailed out instead of one extraction per scene (30 scenes available)
     assert len(calls) <= 4, f"attempted {len(calls)} extractions"
@@ -62,7 +69,7 @@ def test_partial_decode_is_not_flagged_and_processes_everything(vid, monkeypatch
     def flaky(p, ts, out):
         n["i"] += 1
         if n["i"] == 1:
-            return None            # first frame fails, the rest decode
+            return None  # first frame fails, the rest decode
         out.write_bytes(b"jpeg")
         return out
 
@@ -71,12 +78,18 @@ def test_partial_decode_is_not_flagged_and_processes_everything(vid, monkeypatch
     client.generate.return_value = "a caption"
 
     result = video_ex.process_video(
-        path, client, vision_model="v", agent_model="a",
-        frames_per_scene=1, frame_workers=4, summarize=False, transcribe=False,
+        path,
+        client,
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        frame_workers=4,
+        summarize=False,
+        transcribe=False,
     )
 
     assert result["frames_undecodable"] is False
-    assert len(result["scenes"]) == len(SCENES)   # no early exit
+    assert len(result["scenes"]) == len(SCENES)  # no early exit
     assert sum(len(s["captions"]) for s in result["scenes"]) == len(SCENES) - 1
 
 
@@ -100,19 +113,29 @@ def test_audio_still_processed_when_frames_are_undecodable(vid, monkeypatch):
     cfg, index, path, fid = vid
     monkeypatch.setattr(video_ex, "extract_frame", lambda p, ts, out: None)
     monkeypatch.setattr(
-        video_ex, "extract_audio_track",
+        video_ex,
+        "extract_audio_track",
         lambda p, out: (out.write_bytes(b"wav"), out)[1],
     )
     monkeypatch.setattr(
-        video_ex.audio_ex, "transcribe",
-        lambda *a, **k: {"language": "en", "duration": 3.0,
-                         "segments": [{"start": 0.0, "end": 3.0, "text": "hello"}],
-                         "text": "hello"},
+        video_ex.audio_ex,
+        "transcribe",
+        lambda *a, **k: {
+            "language": "en",
+            "duration": 3.0,
+            "segments": [{"start": 0.0, "end": 3.0, "text": "hello"}],
+            "text": "hello",
+        },
     )
 
     result = video_ex.process_video(
-        path, MagicMock(), vision_model="v", agent_model="a",
-        frames_per_scene=1, summarize=False, transcribe=True,
+        path,
+        MagicMock(),
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        summarize=False,
+        transcribe=True,
     )
 
     assert result["frames_undecodable"] is True

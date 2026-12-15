@@ -87,10 +87,18 @@ def probe_duration(path: Path) -> float:
     try:
         r = subprocess.run(
             [
-                "ffprobe", "-v", "error", "-show_entries", "format=duration",
-                "-of", "default=noprint_wrappers=1:nokey=1", str(path),
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(path),
             ],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True,
+            text=True,
+            timeout=60,
         )
         return float(r.stdout.strip())
     except (subprocess.SubprocessError, ValueError, OSError):
@@ -110,12 +118,25 @@ def extract_frame(path: Path, timestamp: float, out_path: Path) -> Path | None:
     try:
         subprocess.run(
             [
-                "ffmpeg", "-y", "-v", "error", "-ss", f"{timestamp:.2f}",
-                "-i", str(path), "-frames:v", "1",
-                "-vf", f"scale='min({image_ex.VLM_MAX_DIM},iw)':-2",
-                "-q:v", "3", str(out_path),
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-ss",
+                f"{timestamp:.2f}",
+                "-i",
+                str(path),
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale='min({image_ex.VLM_MAX_DIM},iw)':-2",
+                "-q:v",
+                "3",
+                str(out_path),
             ],
-            capture_output=True, timeout=120, check=True,
+            capture_output=True,
+            timeout=120,
+            check=True,
         )
         return out_path if out_path.exists() else None
     except (subprocess.SubprocessError, OSError) as e:
@@ -123,9 +144,7 @@ def extract_frame(path: Path, timestamp: float, out_path: Path) -> Path | None:
         return None
 
 
-def sample_scenes(
-    scenes: list[tuple[float, float]], max_scenes: int
-) -> list[tuple[float, float]]:
+def sample_scenes(scenes: list[tuple[float, float]], max_scenes: int) -> list[tuple[float, float]]:
     """Evenly sample at most max_scenes across the timeline (0 = keep all)."""
     if max_scenes <= 0 or len(scenes) <= max_scenes:
         return scenes
@@ -169,10 +188,22 @@ def extract_audio_track(path: Path, out_path: Path) -> Path | None:
     try:
         subprocess.run(
             [
-                "ffmpeg", "-y", "-v", "error", "-i", str(path),
-                "-vn", "-ac", "1", "-ar", "16000", str(out_path),
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                str(out_path),
             ],
-            capture_output=True, timeout=600, check=True,
+            capture_output=True,
+            timeout=600,
+            check=True,
         )
         return out_path if out_path.exists() and out_path.stat().st_size > 44 else None
     except (subprocess.SubprocessError, OSError):
@@ -225,7 +256,9 @@ def process_video(
     if scenes is None:
         scenes = detect_scenes(path, fallback_interval_s)
     if not scenes:
-        raise ValueError(f"no readable video stream in {path} — file is likely corrupt or truncated")
+        raise ValueError(
+            f"no readable video stream in {path} — file is likely corrupt or truncated"
+        )
     total_scenes = len(scenes)
     scenes = sample_scenes(scenes, max_scenes)
     if len(scenes) < total_scenes:
@@ -242,8 +275,7 @@ def process_video(
         tmpdir = Path(tmp)
         with ThreadPoolExecutor(max_workers=max(1, frame_workers)) as pool:
             wav_future = (
-                pool.submit(extract_audio_track, path, tmpdir / "audio.wav")
-                if transcribe else None
+                pool.submit(extract_audio_track, path, tmpdir / "audio.wav") if transcribe else None
             )
             caption_prompt = CAPTION_PROMPT + (
                 CAPTION_CONTEXT_SUFFIX.format(context=context) if context else ""
@@ -296,9 +328,11 @@ def process_video(
                                         continue
                                     seen_hashes.append(h)
                             caption_attempts += 1
-                            caption_futs.append(cap_pool.submit(
-                                client.generate, vision_model, caption_prompt, images=[frame]
-                            ))
+                            caption_futs.append(
+                                cap_pool.submit(
+                                    client.generate, vision_model, caption_prompt, images=[frame]
+                                )
+                            )
                         dispatched.append((start, end, caption_futs))
                     for i, (start, end, caption_futs) in enumerate(dispatched):
                         captions = []
@@ -307,8 +341,7 @@ def process_video(
                                 captions.append(fut.result().strip())
                             except Exception as e:  # noqa: BLE001 — keep other scenes going
                                 caption_failures += 1
-                                log.warning("caption failed scene %d of %s: %s",
-                                            base + i, path, e)
+                                log.warning("caption failed scene %d of %s: %s", base + i, path, e)
                         scene_results.append(
                             {"start": round(start, 2), "end": round(end, 2), "captions": captions}
                         )
@@ -317,7 +350,10 @@ def process_video(
                         if remaining:
                             log.warning(
                                 "%s: no decodable frames after %d attempts — skipping the "
-                                "remaining %d scene(s)", path.name, frames_failed, remaining,
+                                "remaining %d scene(s)",
+                                path.name,
+                                frames_failed,
+                                remaining,
                             )
                         break
             finally:
@@ -346,11 +382,14 @@ def process_video(
             except Exception as e:  # noqa: BLE001
                 log.warning("whisper failed for %s: %s", path, e)
 
-    captions_text = "\n".join(
-        f"[{format_ts(s['start'])} - {format_ts(s['end'])}] " + " | ".join(s["captions"])
-        for s in scene_results
-        if s["captions"]
-    ) or "(no captions available)"
+    captions_text = (
+        "\n".join(
+            f"[{format_ts(s['start'])} - {format_ts(s['end'])}] " + " | ".join(s["captions"])
+            for s in scene_results
+            if s["captions"]
+        )
+        or "(no captions available)"
+    )
     transcript_text = (
         audio_ex.format_transcript(transcript["segments"])
         if transcript and transcript["segments"]
@@ -359,9 +398,7 @@ def process_video(
     summary = ""
     if summarize:
         try:
-            summary = summarize_video(
-                client, agent_model, captions_text, transcript_text, context
-            )
+            summary = summarize_video(client, agent_model, captions_text, transcript_text, context)
         except Exception as e:  # noqa: BLE001
             log.warning("video summary failed for %s: %s", path, e)
 

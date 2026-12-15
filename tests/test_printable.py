@@ -20,7 +20,9 @@ def test_zero_width_joiner_is_replaced():
     assert _printable("a\u200db") == "a\ufffdb"
 
 
-@pytest.mark.parametrize("name", ["caf\u00e9 menu.txt", "\u65e5\u672c\u8a9e\u30e1\u30e2.md", "plain.txt"])
+@pytest.mark.parametrize(
+    "name", ["caf\u00e9 menu.txt", "\u65e5\u672c\u8a9e\u30e1\u30e2.md", "plain.txt"]
+)
 def test_ordinary_names_are_unchanged(name):
     assert _printable(name) == name
 

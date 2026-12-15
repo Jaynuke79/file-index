@@ -71,6 +71,7 @@ def extract_exif(path: Path) -> dict:
 
 def _gps_decimal(gps: dict):
     try:
+
         def conv(vals, ref, neg):
             d, m, s = (float(v) for v in vals)
             dec = d + m / 60 + s / 3600

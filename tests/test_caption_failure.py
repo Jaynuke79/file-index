@@ -40,8 +40,12 @@ def test_all_captions_failing_raises(video_item, monkeypatch):
 
     with pytest.raises(video_ex.VLMUnavailable):
         video_ex.process_video(
-            path, client, vision_model="v", agent_model="a",
-            summarize=False, transcribe=False,
+            path,
+            client,
+            vision_model="v",
+            agent_model="a",
+            summarize=False,
+            transcribe=False,
         )
 
 
@@ -67,8 +71,13 @@ def test_partial_caption_failure_still_succeeds(video_item):
     client.generate.side_effect = [RuntimeError("blip"), "a cat walks past"]
 
     result = video_ex.process_video(
-        path, client, vision_model="v", agent_model="a",
-        frames_per_scene=1, summarize=False, transcribe=False,
+        path,
+        client,
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        summarize=False,
+        transcribe=False,
     )
     captions = [c for s in result["scenes"] for c in s["captions"]]
     assert captions == ["a cat walks past"]
@@ -81,8 +90,12 @@ def test_unreadable_frames_are_not_treated_as_model_failure(video_item, monkeypa
     client = MagicMock()
 
     result = video_ex.process_video(
-        path, client, vision_model="v", agent_model="a",
-        summarize=False, transcribe=False,
+        path,
+        client,
+        vision_model="v",
+        agent_model="a",
+        summarize=False,
+        transcribe=False,
     )
     assert all(s["captions"] == [] for s in result["scenes"])
     client.generate.assert_not_called()
@@ -94,7 +107,8 @@ def test_inline_summary_failure_defers_instead_of_completing(video_item, monkeyp
     cfg, index, path, fid = video_item
     cfg.deep.defer_video_summaries = False
     monkeypatch.setattr(
-        video_ex, "summarize_video",
+        video_ex,
+        "summarize_video",
         MagicMock(side_effect=RuntimeError("agent model unavailable")),
     )
     worker = Tier2Worker(cfg, index, client=MagicMock())

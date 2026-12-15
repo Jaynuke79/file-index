@@ -116,9 +116,7 @@ def test_exclude_removes_and_stays_gone(tmp_env):
     row = index.get_file_by_path(str((sub / "huge.txt").resolve()))
     assert row["deleted"] == 1
     # queue no longer serves it
-    pending = [
-        index.next_pending(tier=1) for _ in range(5)
-    ]
+    pending = [index.next_pending(tier=1) for _ in range(5)]
     assert all(p is None or "big_videos" not in p["path"] for p in pending)
     # re-crawl honors the new exclude: file stays out
     Crawler(cfg, index).crawl()

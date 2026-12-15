@@ -112,9 +112,7 @@ def find_stale(
     for r in rows:
         current = stage_version(r["stage"], config)
         if force or is_stale(r["extractor_version"], current):
-            out.setdefault(r["stage"], []).append(
-                (r["id"], r["path"], r["mtime"], r["kind"])
-            )
+            out.setdefault(r["stage"], []).append((r["id"], r["path"], r["mtime"], r["kind"]))
     return out
 
 
@@ -131,9 +129,11 @@ def requeue(index: Index, stale: dict[str, list[tuple[int, str, float, str]]]) -
             if file_id in queued[tier]:
                 continue
             index.enqueue(
-                file_id, tier,
+                file_id,
+                tier,
                 PENDING_METADATA if tier == 1 else PENDING_DEEP,
-                kind or file_kind, mtime or 0.0,
+                kind or file_kind,
+                mtime or 0.0,
             )
             queued[tier].add(file_id)
     index.commit()

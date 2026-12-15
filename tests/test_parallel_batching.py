@@ -54,10 +54,17 @@ def test_captions_run_concurrently_and_stay_in_scene_order(tmp_path, monkeypatch
     video.write_bytes(b"fake")
 
     result = video_ex.process_video(
-        video, client, vision_model="v", agent_model="a",
-        frames_per_scene=1, scenes=[(float(i), float(i) + 1) for i in range(6)],
-        frame_workers=2, caption_workers=3,
-        summarize=False, transcribe=False, dedup_frames=False,
+        video,
+        client,
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        scenes=[(float(i), float(i) + 1) for i in range(6)],
+        frame_workers=2,
+        caption_workers=3,
+        summarize=False,
+        transcribe=False,
+        dedup_frames=False,
     )
 
     assert client.max_active >= 2  # captions actually overlapped
@@ -67,7 +74,8 @@ def test_captions_run_concurrently_and_stay_in_scene_order(tmp_path, monkeypatch
 
 def test_serial_captions_still_work(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        video_ex, "extract_frame",
+        video_ex,
+        "extract_frame",
         lambda path, ts, out: (out.write_bytes(b"img"), out)[1],
     )
     client = ConcurrencyClient(delay=0)
@@ -75,12 +83,20 @@ def test_serial_captions_still_work(tmp_path, monkeypatch):
     video.write_bytes(b"fake")
 
     result = video_ex.process_video(
-        video, client, vision_model="v", agent_model="a",
-        frames_per_scene=1, scenes=[(0.0, 1.0), (1.0, 2.0)],
-        caption_workers=1, summarize=False, transcribe=False, dedup_frames=False,
+        video,
+        client,
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        scenes=[(0.0, 1.0), (1.0, 2.0)],
+        caption_workers=1,
+        summarize=False,
+        transcribe=False,
+        dedup_frames=False,
     )
     assert [s["captions"][0] for s in result["scenes"]] == [
-        "caption of s0_f0.jpg", "caption of s1_f0.jpg",
+        "caption of s0_f0.jpg",
+        "caption of s1_f0.jpg",
     ]
 
 
@@ -96,9 +112,7 @@ def _pending_summary_video(index, root, name, mtime):
 def test_summary_sweep_runs_workers_in_parallel(tmp_env):
     cfg, index, root = tmp_env
     cfg.deep.summary_workers = 3
-    fids = [
-        _pending_summary_video(index, root, f"v{i}.mp4", 100.0 + i) for i in range(6)
-    ]
+    fids = [_pending_summary_video(index, root, f"v{i}.mp4", 100.0 + i) for i in range(6)]
     index.commit()
 
     worker = Tier2Worker(cfg, index, client=ConcurrencyClient(reply="a summary"))
@@ -108,9 +122,7 @@ def test_summary_sweep_runs_workers_in_parallel(tmp_env):
     assert worker.client.max_active >= 2  # summaries overlapped
     for fid in fids:
         assert index.get_content(fid, "video_summary")[0]["body"] == "a summary"
-        row = index.db.execute(
-            "SELECT status FROM queue WHERE file_id=?", (fid,)
-        ).fetchone()
+        row = index.db.execute("SELECT status FROM queue WHERE file_id=?", (fid,)).fetchone()
         assert row["status"] == "done"
 
 

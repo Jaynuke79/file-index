@@ -17,7 +17,9 @@ from file_index.index import Index
 def _store(index, file_id, text, vec):
     cid = index.store_content(file_id, "text", "text-1.0", text)
     index.store_chunks(
-        file_id, cid, "text",
+        file_id,
+        cid,
+        "text",
         [{"text": text, "ts_start": None, "ts_end": None, "embedding": vec}],
     )
     index.commit()

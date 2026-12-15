@@ -24,7 +24,8 @@ def vid(tmp_env, monkeypatch):
     monkeypatch.setattr(video_ex, "detect_scenes", lambda p, i: list(SCENES))
     monkeypatch.setattr(video_ex, "extract_audio_track", lambda p, out: None)
     monkeypatch.setattr(
-        video_ex, "extract_frame",
+        video_ex,
+        "extract_frame",
         lambda p, ts, out: (out.write_bytes(b"jpeg"), out)[1],
     )
     return cfg, index, path, fid
@@ -50,16 +51,30 @@ def test_distance_controls_how_much_is_skipped(vid, monkeypatch):
     seq = iter(hashes)
     monkeypatch.setattr(video_ex, "frame_dhash", lambda p: next(seq))
     strict = video_ex.process_video(
-        path, client, vision_model="v", agent_model="a", frames_per_scene=1,
-        summarize=False, transcribe=False, dedup_frames=True, dedup_distance=2,
+        path,
+        client,
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        summarize=False,
+        transcribe=False,
+        dedup_frames=True,
+        dedup_distance=2,
     )
     n_strict = sum(len(s["captions"]) for s in strict["scenes"])
 
     seq = iter(hashes)
     monkeypatch.setattr(video_ex, "frame_dhash", lambda p: next(seq))
     loose = video_ex.process_video(
-        path, client, vision_model="v", agent_model="a", frames_per_scene=1,
-        summarize=False, transcribe=False, dedup_frames=True, dedup_distance=6,
+        path,
+        client,
+        vision_model="v",
+        agent_model="a",
+        frames_per_scene=1,
+        summarize=False,
+        transcribe=False,
+        dedup_frames=True,
+        dedup_distance=6,
     )
     n_loose = sum(len(s["captions"]) for s in loose["scenes"])
 
@@ -78,10 +93,19 @@ def test_worker_passes_the_configured_distance(vid, monkeypatch):
     cfg.deep.video_dedup_distance = 9
     seen = {}
     monkeypatch.setattr(
-        video_ex, "process_video",
-        lambda *a, **kw: seen.update(kw) or {
-            "scenes": [], "transcript": None, "summary": "",
-            "captions_text": "", "transcript_text": "", "frames_undecodable": False},
+        video_ex,
+        "process_video",
+        lambda *a, **kw: (
+            seen.update(kw)
+            or {
+                "scenes": [],
+                "transcript": None,
+                "summary": "",
+                "captions_text": "",
+                "transcript_text": "",
+                "frames_undecodable": False,
+            }
+        ),
     )
     worker = Tier2Worker(cfg, index, client=MagicMock())
     worker.embedder = MagicMock()

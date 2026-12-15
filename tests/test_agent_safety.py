@@ -54,9 +54,7 @@ def test_check_path_rejects_symlink_leaving_root(tools, tmp_path):
         t._check_path(str(link))
 
 
-@pytest.mark.parametrize(
-    "tool", ["read_file_content", "list_directory", "get_file_info"]
-)
+@pytest.mark.parametrize("tool", ["read_file_content", "list_directory", "get_file_info"])
 def test_every_path_tool_enforces_whitelist(tools, tool):
     t, cfg, index, root = tools
     # dispatch() converts the refusal into a model-visible error string
@@ -81,9 +79,7 @@ def test_list_directory_lists_only_inside(tools):
 
 def _plan_with(actions, monkeypatch, target):
     client = MagicMock()
-    client.generate.return_value = json.dumps(
-        {"summary": "tidy up", "actions": actions}
-    )
+    client.generate.return_value = json.dumps({"summary": "tidy up", "actions": actions})
     monkeypatch.setattr(agent_mod, "OllamaClient", lambda url: client)
     return client
 
@@ -93,16 +89,33 @@ def test_propose_organization_drops_paths_outside_target(tools, monkeypatch, tmp
     outside = tmp_path / "elsewhere" / "stolen.txt"
     _plan_with(
         [
-            {"action": "move", "src": str(root / "inside.txt"),
-             "dst": str(root / "docs" / "inside.txt"), "reason": "ok"},
-            {"action": "move", "src": str(root / "inside.txt"),
-             "dst": str(outside), "reason": "escapes target"},
-            {"action": "move", "src": str(root / ".." / "passwd"),
-             "dst": str(root / "p"), "reason": "traversal src"},
-            {"action": "delete", "src": str(root / "inside.txt"),
-             "dst": None, "reason": "not an allowed verb"},
+            {
+                "action": "move",
+                "src": str(root / "inside.txt"),
+                "dst": str(root / "docs" / "inside.txt"),
+                "reason": "ok",
+            },
+            {
+                "action": "move",
+                "src": str(root / "inside.txt"),
+                "dst": str(outside),
+                "reason": "escapes target",
+            },
+            {
+                "action": "move",
+                "src": str(root / ".." / "passwd"),
+                "dst": str(root / "p"),
+                "reason": "traversal src",
+            },
+            {
+                "action": "delete",
+                "src": str(root / "inside.txt"),
+                "dst": None,
+                "reason": "not an allowed verb",
+            },
         ],
-        monkeypatch, root,
+        monkeypatch,
+        root,
     )
     plan = propose_organization(cfg, index, root)
     assert len(plan.actions) == 1
@@ -121,9 +134,16 @@ def test_delete_candidates_are_kept_but_never_executable(tools, monkeypatch):
     the set cli.organize will ever apply."""
     t, cfg, index, root = tools
     _plan_with(
-        [{"action": "delete_candidate", "src": str(root / "inside.txt"),
-          "dst": None, "reason": "duplicate"}],
-        monkeypatch, root,
+        [
+            {
+                "action": "delete_candidate",
+                "src": str(root / "inside.txt"),
+                "dst": None,
+                "reason": "duplicate",
+            }
+        ],
+        monkeypatch,
+        root,
     )
     plan = propose_organization(cfg, index, root)
     assert [a.action for a in plan.actions] == ["delete_candidate"]
@@ -137,9 +157,7 @@ def test_propose_organization_requests_agent_context(tools, monkeypatch):
     t, cfg, index, root = tools
     client = _plan_with([], monkeypatch, root)
     propose_organization(cfg, index, root)
-    assert client.generate.call_args.kwargs["options"] == {
-        "num_ctx": cfg.models.agent_num_ctx
-    }
+    assert client.generate.call_args.kwargs["options"] == {"num_ctx": cfg.models.agent_num_ctx}
 
 
 def test_propose_organization_empty_response_says_why(tools, monkeypatch):
@@ -207,7 +225,8 @@ def test_apply_refuses_action_escaping_roots(tools, monkeypatch, tmp_path):
     outside = tmp_path / "escaped.txt"
     monkeypatch.setattr(cli, "_load", lambda: (cfg, index))
     monkeypatch.setattr(
-        agent_mod, "propose_organization",
+        agent_mod,
+        "propose_organization",
         lambda c, i, d: OrganizePlan("s", [PlanAction("move", str(src), str(outside), "r")]),
     )
 
@@ -227,7 +246,8 @@ def test_apply_skips_when_target_exists(tools, monkeypatch):
     dst.write_text("do not clobber me")
     monkeypatch.setattr(cli, "_load", lambda: (cfg, index))
     monkeypatch.setattr(
-        agent_mod, "propose_organization",
+        agent_mod,
+        "propose_organization",
         lambda c, i, d: OrganizePlan("s", [PlanAction("move", str(src), str(dst), "r")]),
     )
 
@@ -246,7 +266,8 @@ def test_without_apply_nothing_changes(tools, monkeypatch):
     src, dst = root / "inside.txt", root / "docs" / "inside.txt"
     monkeypatch.setattr(cli, "_load", lambda: (cfg, index))
     monkeypatch.setattr(
-        agent_mod, "propose_organization",
+        agent_mod,
+        "propose_organization",
         lambda c, i, d: OrganizePlan("s", [PlanAction("move", str(src), str(dst), "r")]),
     )
 

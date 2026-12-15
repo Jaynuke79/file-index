@@ -44,8 +44,7 @@ def test_is_stale_rules():
 
 def test_model_swap_marks_only_that_stage_stale(tmp_env):
     cfg, index, root = tmp_env
-    img = _add(index, root / "a.png", "image", "vlm_image",
-               stage_version("vlm_image", cfg))
+    img = _add(index, root / "a.png", "image", "vlm_image", stage_version("vlm_image", cfg))
     txt = _add(index, root / "b.txt", "text", "text", stage_version("text", cfg))
 
     assert find_stale(index, cfg) == {}
@@ -93,10 +92,7 @@ def test_requeue_routes_to_the_right_tier_and_kind(tmp_env):
     counts = requeue(index, find_stale(index, cfg))
 
     assert counts == {"tier1": 1, "tier2": 2}
-    rows = {
-        (r["file_id"], r["tier"]): r
-        for r in index.db.execute("SELECT * FROM queue")
-    }
+    rows = {(r["file_id"], r["tier"]): r for r in index.db.execute("SELECT * FROM queue")}
     assert rows[(txt, 1)]["status"] == PENDING_METADATA
     assert rows[(img, 2)]["status"] == PENDING_DEEP
     assert rows[(img, 2)]["kind"] == "image"
@@ -116,9 +112,7 @@ def test_file_stale_in_two_stages_of_one_tier_queues_once(tmp_env):
     counts = requeue(index, find_stale(index, cfg))
 
     assert counts == {"tier1": 0, "tier2": 1}
-    n = index.db.execute(
-        "SELECT count(*) n FROM queue WHERE file_id=?", (fid,)
-    ).fetchone()["n"]
+    n = index.db.execute("SELECT count(*) n FROM queue WHERE file_id=?", (fid,)).fetchone()["n"]
     assert n == 1
 
 
@@ -169,6 +163,4 @@ def test_worker_stamps_model_aware_versions(tmp_env):
     cfg, index, root = tmp_env
     worker = Tier2Worker(cfg, index, client=MagicMock())
     assert worker._version("vlm_image") == f"image-1.2+{cfg.models.vision}"
-    assert worker._version("video_transcript") == (
-        f"whisper-large-v3-1.0+{cfg.models.whisper}"
-    )
+    assert worker._version("video_transcript") == (f"whisper-large-v3-1.0+{cfg.models.whisper}")

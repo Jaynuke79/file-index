@@ -39,8 +39,14 @@ PREVIEW_VIDEO_EXTS = {".mov"}
 # four are "real" captions (used for the captioned-only filter/count);
 # video_scenes covers videos whose deferred summary hasn't been generated yet.
 CAPTION_STAGES = (
-    "vlm_image", "video_summary", "audio_summary", "pdf_scan_vlm",
-    "video_scenes", "pdf_text", "office", "text",
+    "vlm_image",
+    "video_summary",
+    "audio_summary",
+    "pdf_scan_vlm",
+    "video_scenes",
+    "pdf_text",
+    "office",
+    "text",
 )
 
 
@@ -92,8 +98,7 @@ class Store:
             params.append(kind)
         if captioned_only:
             where.append(
-                "EXISTS (SELECT 1 FROM content cc WHERE cc.file_id=f.id "
-                "AND cc.stage IN (?,?,?,?))"
+                "EXISTS (SELECT 1 FROM content cc WHERE cc.file_id=f.id AND cc.stage IN (?,?,?,?))"
             )
             params.extend(CAPTION_STAGES[:4])
         cols = "f.id, f.path, f.size, f.mtime, f.kind, f.tier2_status"
@@ -162,9 +167,7 @@ class Store:
                 f["vlm_type"] = vlm_type
 
     def file_detail(self, file_id: int) -> dict | None:
-        row = self.db.execute(
-            "SELECT * FROM files WHERE id=? AND deleted=0", (file_id,)
-        ).fetchone()
+        row = self.db.execute("SELECT * FROM files WHERE id=? AND deleted=0", (file_id,)).fetchone()
         if row is None:
             return None
         out = dict(row)
@@ -202,8 +205,12 @@ class Store:
             )
         ]
         failures = [
-            {"tier": r["tier"], "path": r["path"], "error": (r["error"] or "")[:300],
-             "retries": r["retries"]}
+            {
+                "tier": r["tier"],
+                "path": r["path"],
+                "error": (r["error"] or "")[:300],
+                "retries": r["retries"],
+            }
             for r in self.db.execute(
                 "SELECT q.tier, q.error, q.retries, f.path FROM queue q "
                 "JOIN files f ON f.id=q.file_id WHERE q.status='failed' "
@@ -387,10 +394,27 @@ def _preview_video(src: Path, out: Path) -> Path | None:
     tmp = out.with_name(f"{out.name}.{os.getpid()}.{threading.get_ident()}.tmp.mp4")
     try:
         proc = subprocess.Popen(
-            ["ffmpeg", "-y", "-v", "error", "-i", str(src),
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-             "-c:a", "aac", "-movflags", "+faststart", str(tmp)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(src),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                str(tmp),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
     except OSError as e:
         log.warning("preview transcode failed for %s: %s", src, e)
@@ -411,7 +435,8 @@ def _preview_video(src: Path, out: Path) -> Path | None:
     if proc.returncode != 0:
         log.warning(
             "preview transcode failed for %s: %s",
-            src, err.decode(errors="replace").strip() or f"ffmpeg exit {proc.returncode}",
+            src,
+            err.decode(errors="replace").strip() or f"ffmpeg exit {proc.returncode}",
         )
         tmp.unlink(missing_ok=True)
         return None
@@ -478,8 +503,10 @@ class PreviewManager:
             lock = self._locks.setdefault(key, threading.Lock())
         if not lock.locked():
             threading.Thread(
-                target=self.ensure, args=(src, out),
-                daemon=True, name=f"preview-{key}",
+                target=self.ensure,
+                args=(src, out),
+                daemon=True,
+                name=f"preview-{key}",
             ).start()
         return "pending"
 
@@ -490,8 +517,14 @@ class PrewarmState:
 
     def __init__(self) -> None:
         self._mu = threading.Lock()
-        self._d = {"active": False, "stopping": False,
-                   "total": 0, "done": 0, "built": 0, "current": ""}
+        self._d = {
+            "active": False,
+            "stopping": False,
+            "total": 0,
+            "done": 0,
+            "built": 0,
+            "current": "",
+        }
 
     def update(self, **kv) -> None:
         with self._mu:
@@ -520,8 +553,11 @@ def missing_previews(store: Store, preview_dir: Path) -> list[tuple[Path, Path]]
 
 
 def _prewarm_previews(
-    store: Store, preview_dir: Path, previews: PreviewManager,
-    stop: threading.Event, state: PrewarmState,
+    store: Store,
+    preview_dir: Path,
+    previews: PreviewManager,
+    stop: threading.Event,
+    state: PrewarmState,
 ) -> None:
     """Build every missing video preview in the background so first views are
     instant. Deep runs the same work as its last step (see cli.deep); this
@@ -676,9 +712,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "excludes"]:
             return self._json({"added": control.add_exclude(cfg, body.get("pattern", ""))})
         if parts == ["api", "excludes", "remove"]:
-            return self._json(
-                {"removed": control.remove_exclude(cfg, body.get("pattern", ""))}
-            )
+            return self._json({"removed": control.remove_exclude(cfg, body.get("pattern", ""))})
         if len(parts) == 3 and parts[:2] == ["api", "settings"]:
             changed = control.update_section(cfg, parts[2], body.get("values", {}))
             return self._json({"changed": changed})
@@ -908,9 +942,15 @@ def make_server(
     if prewarm:
         threading.Thread(
             target=_prewarm_previews,
-            args=(handler.store, preview_dir, handler.previews,
-                  handler.prewarm_stop, handler.prewarm_state),
-            daemon=True, name="preview-prewarm",
+            args=(
+                handler.store,
+                preview_dir,
+                handler.previews,
+                handler.prewarm_stop,
+                handler.prewarm_state,
+            ),
+            daemon=True,
+            name="preview-prewarm",
         ).start()
     if is_loopback(host):
         actual_port = server.server_address[1]  # resolved when port=0
@@ -924,8 +964,11 @@ def make_server(
 
 
 def serve(
-    cfg: Config, host: str = "127.0.0.1", port: int = 8765,
-    open_browser: bool = True, prewarm: bool = True,
+    cfg: Config,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    open_browser: bool = True,
+    prewarm: bool = True,
 ) -> None:
     server = make_server(cfg, host, port, prewarm=prewarm)
     url = f"http://{host}:{port}/"

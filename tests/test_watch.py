@@ -63,9 +63,9 @@ def test_flush_marks_vanished_file_deleted(tmp_env):
     events = []
     watcher._flush(on_event=lambda kind, p: events.append((kind, p)))
 
-    assert index.db.execute(
-        "SELECT deleted FROM files WHERE id=?", (fid,)
-    ).fetchone()["deleted"] == 1
+    assert (
+        index.db.execute("SELECT deleted FROM files WHERE id=?", (fid,)).fetchone()["deleted"] == 1
+    )
     assert events and events[0][0] == "removed"
 
 

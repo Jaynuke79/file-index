@@ -38,10 +38,18 @@ LIMIT_FIELDS: dict[str, type] = {
 }
 
 NON_NEGATIVE = {
-    "video_frames_per_scene", "prefetch_files", "video_frame_workers",
-    "video_max_scenes", "video_dedup_distance", "neighbor_context",
-    "text_size_cap", "chunk_tokens", "chunk_overlap_tokens", "max_retries",
-    "max_file_size", "video_fallback_interval_s",
+    "video_frames_per_scene",
+    "prefetch_files",
+    "video_frame_workers",
+    "video_max_scenes",
+    "video_dedup_distance",
+    "neighbor_context",
+    "text_size_cap",
+    "chunk_tokens",
+    "chunk_overlap_tokens",
+    "max_retries",
+    "max_file_size",
+    "video_fallback_interval_s",
 }
 
 
@@ -123,9 +131,7 @@ def remove_root(cfg: Config, raw: str) -> str:
     if removed is None:
         raise SettingsError(f"{raw} is not an indexed root")
     if not kept:
-        raise SettingsError(
-            "at least one root is required — add another before removing this one"
-        )
+        raise SettingsError("at least one root is required — add another before removing this one")
     cfg.roots = kept
     cfg.save()
     return removed

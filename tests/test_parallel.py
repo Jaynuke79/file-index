@@ -25,10 +25,16 @@ class FakeOllama:
     def generate(self, model, prompt, images=None, format_json=False):
         self.calls.append({"model": model, "prompt": prompt, "images": images})
         if format_json:
-            return json.dumps({
-                "description": "a thing", "ocr_text": "", "type": "photo",
-                "objects": [], "people_count": 0, "inferred_context": "",
-            })
+            return json.dumps(
+                {
+                    "description": "a thing",
+                    "ocr_text": "",
+                    "type": "photo",
+                    "objects": [],
+                    "people_count": 0,
+                    "inferred_context": "",
+                }
+            )
         return "generated text"
 
     def embed(self, model, texts):
@@ -38,14 +44,17 @@ class FakeOllama:
 def test_peek_pending_matches_next_pending_order(tmp_env):
     cfg, index, root = tmp_env
     for name, kind, mtime in [
-        ("v.mp4", "video", 10.0), ("a.jpg", "image", 5.0), ("b.jpg", "image", 20.0),
+        ("v.mp4", "video", 10.0),
+        ("a.jpg", "image", 5.0),
+        ("b.jpg", "image", 20.0),
     ]:
         fid = index.upsert_file(str(root / name), f"h-{name}", 1, mtime, "x/y", kind)
         index.enqueue(fid, 2, "pending_deep", kind, mtime)
     index.commit()
 
     peeked = [
-        r["path"] for r in index.peek_pending(
+        r["path"]
+        for r in index.peek_pending(
             tier=2, kind_priority=["image", "video"], newest_first=True, limit=10
         )
     ]
@@ -71,15 +80,21 @@ def test_process_video_parallel_frames_and_context(tmp_path, monkeypatch):
     monkeypatch.setattr(video_ex, "extract_frame", fake_extract_frame)
     monkeypatch.setattr(video_ex, "extract_audio_track", lambda p, o: None)
     monkeypatch.setattr(
-        video_ex, "detect_scenes",
+        video_ex,
+        "detect_scenes",
         lambda *a, **k: (_ for _ in ()).throw(AssertionError("detect_scenes must be skipped")),
     )
 
     client = FakeOllama()
     scenes = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)]
     result = video_ex.process_video(
-        tmp_path / "clip.mp4", client, vision_model="vlm", agent_model="agent",
-        frames_per_scene=1, scenes=scenes, frame_workers=3,
+        tmp_path / "clip.mp4",
+        client,
+        vision_model="vlm",
+        agent_model="agent",
+        frames_per_scene=1,
+        scenes=scenes,
+        frame_workers=3,
         context="- Smite match, ranked duel",
     )
     # one frame per scene, captions in scene order, all captioned
@@ -99,8 +114,12 @@ def test_process_video_no_context_keeps_prompts_clean(tmp_path, monkeypatch):
     monkeypatch.setattr(video_ex, "extract_audio_track", lambda p, o: None)
     client = FakeOllama()
     video_ex.process_video(
-        tmp_path / "c.mp4", client, vision_model="vlm", agent_model="agent",
-        frames_per_scene=1, scenes=[(0.0, 5.0)],
+        tmp_path / "c.mp4",
+        client,
+        vision_model="vlm",
+        agent_model="agent",
+        frames_per_scene=1,
+        scenes=[(0.0, 5.0)],
     )
     assert all("Background" not in c["prompt"] for c in client.calls)
 
@@ -134,9 +153,7 @@ def test_tier2_prefetch_prepares_upcoming_images(tmp_env, monkeypatch):
     for call in seen[1:]:
         assert call["prepared"] is not None and call["prepared"].exists()
     # captions landed in the index
-    n = index.db.execute(
-        "SELECT count(*) FROM content WHERE stage='vlm_image'"
-    ).fetchone()[0]
+    n = index.db.execute("SELECT count(*) FROM content WHERE stage='vlm_image'").fetchone()[0]
     assert n == 3
 
 

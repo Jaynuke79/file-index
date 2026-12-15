@@ -75,7 +75,9 @@ def test_resume_pending_summary_from_previous_run(tmp_env):
     cfg, index, root = tmp_env
     fid, _ = enqueue_video(index, root, "clip.mp4")
     index.store_content(fid, "video_scenes", "video-1.0", "[00:00 - 00:05] two people talking")
-    index.store_content(fid, "video_transcript", "whisper-large-v3-1.0", "[00:01 - 00:04] hello there")
+    index.store_content(
+        fid, "video_transcript", "whisper-large-v3-1.0", "[00:01 - 00:04] hello there"
+    )
     index.db.execute("UPDATE queue SET status='pending_summary' WHERE file_id=?", (fid,))
     index.commit()
 
@@ -123,8 +125,10 @@ def test_inline_mode_when_defer_disabled(tmp_env, monkeypatch):
         assert kwargs.get("summarize") is True
         return {
             "scenes": [{"start": 0.0, "end": 5.0, "captions": ["x"]}],
-            "transcript": None, "summary": "inline summary",
-            "captions_text": "x", "transcript_text": "(no speech / no audio track)",
+            "transcript": None,
+            "summary": "inline summary",
+            "captions_text": "x",
+            "transcript_text": "(no speech / no audio track)",
         }
 
     monkeypatch.setattr(video_ex, "process_video", inline_process_video)
@@ -132,9 +136,10 @@ def test_inline_mode_when_defer_disabled(tmp_env, monkeypatch):
     assert worker.run() == {"done": 1, "failed": 0}
     summary = index.get_content(fid, "video_summary")
     assert summary and summary[0]["body"] == "inline summary"
-    assert index.db.execute(
-        "SELECT count(*) FROM queue WHERE status='pending_summary'"
-    ).fetchone()[0] == 0
+    assert (
+        index.db.execute("SELECT count(*) FROM queue WHERE status='pending_summary'").fetchone()[0]
+        == 0
+    )
 
 
 def test_neighbor_context_falls_back_to_scene_captions(tmp_env):
