@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import signal
 import sys
+import unicodedata
 from pathlib import Path
 
 import typer
@@ -14,10 +16,11 @@ from rich.progress import (
     BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn,
 )
 from rich.table import Table
+from rich.text import Text
 
 from . import config as config_mod
 from .config import Config, ConfigError, load_config
-from .index import Index
+from .index import MATCH_END, MATCH_START, Index
 from .ollama_client import OllamaClient
 
 app = typer.Typer(help="Fully local filesystem content indexer.", no_args_is_help=True)
@@ -268,6 +271,36 @@ def _prewarm_previews_step(cfg, stop: dict) -> None:
     )
 
 
+def _printable(text: str) -> str:
+    return "".join("\ufffd" if unicodedata.category(c) in ("Cc", "Cs") else c for c in text)
+
+
+def _hit_header(path: str, stamp: str | None, stage: str) -> Text:
+    header = Text(_printable(path), style="bold")
+    if stamp:
+        header.append(" ")
+        header.append(_printable(stamp), style="cyan")
+    header.append(" ")
+    header.append(f"({_printable(stage)})", style="dim")
+    return header
+
+
+def _hit_snippet(snippet: str, max_len: int = 220) -> Text:
+    out = Text("  ")
+    in_match = False
+    remaining = max_len
+    for part in re.split(f"([{MATCH_START}{MATCH_END}])", " ".join(snippet.split())):
+        if part == MATCH_START:
+            in_match = True
+        elif part == MATCH_END:
+            in_match = False
+        elif remaining > 0:
+            visible = _printable(part)[:remaining]
+            out.append(visible, style="bold yellow" if in_match else None)
+            remaining -= len(visible)
+    return out
+
+
 @app.command()
 def search(
     query: str,
@@ -282,12 +315,12 @@ def search(
         console.print("no results")
         return
     for h in hits:
-        ts = ""
+        stamp = None
         if h.ts_start is not None:
-            ts = f" [cyan]@ {format_ts(h.ts_start)}–{format_ts(h.ts_end)}[/cyan]"
-        console.print(f"[bold]{h.path}[/bold]{ts} [dim]({h.stage})[/dim]")
-        snippet = " ".join(h.snippet.split())[:220]
-        console.print(f"  {snippet}\n")
+            stamp = f"@ {format_ts(h.ts_start)}–{format_ts(h.ts_end)}"
+        console.print(_hit_header(h.path, stamp, h.stage))
+        console.print(_hit_snippet(h.snippet))
+        console.print()
 
 
 @app.command()

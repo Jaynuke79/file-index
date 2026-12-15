@@ -122,6 +122,14 @@ def _blob_f32(blob: bytes) -> list[float]:
     return list(struct.unpack(f"<{len(blob) // 4}f", blob))
 
 
+MATCH_START = "\x02"
+MATCH_END = "\x03"
+
+
+def strip_match_marks(snippet: str) -> str:
+    return snippet.replace(MATCH_START, "").replace(MATCH_END, "")
+
+
 @dataclass
 class SearchHit:
     file_id: int
@@ -514,7 +522,7 @@ class Index:
         try:
             rows = self.db.execute(
                 "SELECT c.file_id, c.stage, f.path, "
-                "snippet(content_fts, 0, '[', ']', '…', 12) AS snip, rank "
+                f"snippet(content_fts, 0, '{MATCH_START}', '{MATCH_END}', '…', 12) AS snip, rank "
                 "FROM content_fts JOIN content c ON c.id = content_fts.rowid "
                 "JOIN files f ON f.id = c.file_id "
                 "WHERE content_fts MATCH ? AND f.deleted=0 ORDER BY rank LIMIT ?",

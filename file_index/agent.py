@@ -19,7 +19,7 @@ from pathlib import Path
 import requests
 
 from .config import Config
-from .index import Index
+from .index import Index, strip_match_marks
 from .ollama_client import OllamaClient
 from .search import hybrid_search
 from .util import format_ts, strip_think
@@ -117,7 +117,7 @@ class AgentTools:
         lines = []
         for h in hits:
             ts = f" @ {format_ts(h.ts_start)}" if h.ts_start is not None else ""
-            lines.append(f"{h.path}{ts} [{h.stage}]\n  {h.snippet[:200]}")
+            lines.append(f"{h.path}{ts} [{h.stage}]\n  {strip_match_marks(h.snippet)[:200]}")
         return "\n".join(lines)
 
     def _check_path(self, path_s: str) -> Path:
