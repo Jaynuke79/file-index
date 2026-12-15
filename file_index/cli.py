@@ -7,7 +7,6 @@ import re
 import shutil
 import signal
 import unicodedata
-from datetime import UTC, datetime
 from pathlib import Path
 
 import typer
@@ -202,8 +201,9 @@ def deep() -> None:
         console.print("tier-2 queue is empty")
         _prewarm_previews_step(cfg, stop)
         return
-    if total == index.queue_stats()["waiting"]:
-        console.print(_waiting_note(index))
+    stats = index.queue_stats()
+    if total == stats["waiting"]:
+        console.print(_waiting_note(stats))
         _prewarm_previews_step(cfg, stop)
         return
     units = worker.pending_units()
@@ -250,8 +250,9 @@ def deep() -> None:
             f"tier 2: [green]{result['done']} processed[/green], [red]{result['failed']} failed[/red], "
             f"{worker.pending_count()} remaining"
         )
-        if index.queue_stats()["waiting"]:
-            console.print(_waiting_note(index))
+        stats = index.queue_stats()
+        if stats["waiting"]:
+            console.print(_waiting_note(stats))
         if result["stopped"]:
             console.print(f"[red]stopped: {result['stopped']}[/red]")
             raise typer.Exit(1)
@@ -259,8 +260,9 @@ def deep() -> None:
         _prewarm_previews_step(cfg, stop)
 
 
-def _waiting_note(index: Index) -> str:
-    stats = index.queue_stats()
+def _waiting_note(stats: dict) -> str:
+    from datetime import UTC, datetime
+
     next_at = datetime.fromtimestamp(stats["next_retry_at"], tz=UTC).astimezone().strftime("%H:%M")
     return (
         f"{stats['waiting']} waiting for retry after a model outage (next at {next_at}); "
@@ -667,6 +669,10 @@ def retry(
     touched.
     """
     cfg, index = _load()
+    for flag, value in (("--path", path), ("--error", error), ("--kind", kind)):
+        if value is not None and not value.strip():
+            console.print(f"[red]{flag} must not be empty[/red]")
+            raise typer.Exit(1)
     prefix = None
     if path:
         prefix = str(Path(path).expanduser().resolve())
@@ -712,7 +718,7 @@ def _retry_waiting(
     index: Index, prefix: str | None, error: str | None, kind: str | None, dry_run: bool
 ) -> None:
     if dry_run:
-        console.print(f"{index.queue_stats()['waiting']} item(s) are waiting; nothing changed")
+        console.print("[dim]--dry-run: nothing was released[/dim]")
         return
     released = index.release_waiting(prefix, error, kind)
     console.print(f"released [green]{released}[/green] waiting item(s) for the next `deep` run")
@@ -810,7 +816,7 @@ def status() -> None:
     )
     console.print(table)
     if stats["waiting"]:
-        console.print(_waiting_note(index))
+        console.print(_waiting_note(stats))
 
     kinds = Table(title="files by type")
     kinds.add_column("kind")

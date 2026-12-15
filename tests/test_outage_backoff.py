@@ -332,3 +332,36 @@ def test_outage_count_is_the_backoff_exponent_only(count):
 
 def test_backoff_is_capped(tmp_env):
     assert queue_mod._outage_delay(40, None) <= queue_mod.OUTAGE_MAX_DELAY_S * 1.2
+
+
+def test_an_outage_reaches_the_dispatcher_through_the_real_image_analysis(tmp_env):
+    from PIL import Image
+
+    cfg, index, root = tmp_env
+    path = root / "real.jpg"
+    Image.new("RGB", (32, 32), "red").save(path)
+    fid = index.upsert_file(str(path), "h-real", 10, 100.0, "image/jpeg", "image")
+    index.enqueue(fid, 2, PENDING_DEEP, "image", 100.0)
+    index.commit()
+    client = MagicMock()
+    client.generate.side_effect = requests.ConnectionError("refused")
+
+    result = _worker(cfg, index, client).run()
+
+    row = _queue_row(index, fid)
+    assert (row["status"], row["retries"], row["outage_count"]) == (PENDING_DEEP, 0, 1)
+    assert result["failed"] == 0
+
+
+def test_run_reports_an_unreachable_ollama_instead_of_raising(tmp_env):
+    from file_index.ollama_client import OllamaNotRunning
+
+    cfg, index, root = tmp_env
+    fid = _add_image(index, root, "a.jpg")
+    client = MagicMock()
+    client.require.side_effect = OllamaNotRunning("Ollama is not reachable at http://x")
+
+    result = _worker(cfg, index, client).run()
+
+    assert result == {"done": 0, "failed": 0, "stopped": "Ollama is not reachable at http://x"}
+    assert _queue_row(index, fid)["retries"] == 0

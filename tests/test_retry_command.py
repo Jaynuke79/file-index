@@ -214,3 +214,12 @@ def test_cli_nothing_to_retry(tmp_env, monkeypatch):
     result = CliRunner().invoke(cli.app, ["retry", "--yes"])
     assert result.exit_code == 0
     assert "no failed tier-2 items match" in result.output
+
+
+@pytest.mark.parametrize("flag", ["--path", "--error", "--kind"])
+def test_cli_rejects_empty_filters_instead_of_widening(run_cli, flag):
+    run, index, _root, ids = run_cli
+    result = run(flag, "  ", "--yes")
+    assert result.exit_code == 1
+    assert "must not be empty" in result.output
+    assert _row(index, ids["image"])["status"] == FAILED

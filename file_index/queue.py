@@ -22,7 +22,7 @@ from .extractors import pdf as pdf_ex
 from .extractors import text as text_ex
 from .failures import FileRefused, RunStop, Transient, classify
 from .index import PENDING_DEEP, PENDING_SUMMARY, PENDING_TRANSCRIPT, Index
-from .ollama_client import OllamaClient
+from .ollama_client import OllamaClient, OllamaNotRunning
 from .util import format_ts, strip_think
 
 log = logging.getLogger("file_index.queue")
@@ -303,7 +303,10 @@ class Tier2Worker:
         progress_cb(str(path), done, remaining, eta)
 
     def run(self, progress_cb=None, stop_check=None) -> dict:
-        self.client.require()
+        try:
+            self.client.require()
+        except OllamaNotRunning as e:
+            return {"done": 0, "failed": 0, "stopped": str(e)}
         self._consecutive_transient = 0
         self._ollama_calls_ok = 0
         blocked = self._transcription_blocked()
