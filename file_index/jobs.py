@@ -87,6 +87,9 @@ class JobRunner:
         self._jobs: dict[int, Job] = {}
         self._next_id = 1
         self._lock = threading.Lock()
+        # Held from the busy check until the job is registered, so two
+        # simultaneous starts cannot both pass the check during a slow launch.
+        self._start_lock = threading.Lock()
 
     # ---------- queries ----------
 
@@ -108,32 +111,31 @@ class JobRunner:
 
     # ---------- lifecycle ----------
 
-    def start(self, name: str, extra: list[str] | None = None) -> Job:
-        if name not in RUNNABLE:
+    def start(self, name: str) -> Job:
+        if not isinstance(name, str) or name not in RUNNABLE:
             raise JobError(f"unknown job {name!r}")
-        if EXCLUSIVE and (busy := self.active()):
-            raise JobError(f"{busy.name} is already running — stop it before starting another")
-        argv = _cli_argv([*RUNNABLE[name], *(extra or [])])
-        with self._lock:
-            job = Job(id=self._next_id, name=name, argv=argv, started_at=time.time())
-            self._next_id += 1
-            self._jobs[job.id] = job
-        try:
-            job.proc = subprocess.Popen(
-                argv,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                # Own process group so a stop signals the child, not the server.
-                start_new_session=True,
-                env={**os.environ, "PYTHONUNBUFFERED": "1", "COLUMNS": "100"},
-            )
-        except OSError as e:
-            job.finished_at = time.time()
-            job.returncode = -1
-            job.output.append(f"failed to start: {e}")
-            raise JobError(f"could not start {name}: {e}") from e
+        argv = _cli_argv(RUNNABLE[name])
+        with self._start_lock:
+            if EXCLUSIVE and (busy := self.active()):
+                raise JobError(f"{busy.name} is already running — stop it before starting another")
+            started_at = time.time()
+            try:
+                proc = subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    # Own process group so a stop signals the child, not the server.
+                    start_new_session=True,
+                    env={**os.environ, "PYTHONUNBUFFERED": "1", "COLUMNS": "100"},
+                )
+            except Exception as e:
+                raise JobError(f"could not start {name}: {e}") from e
+            with self._lock:
+                job = Job(id=self._next_id, name=name, argv=argv, started_at=started_at, proc=proc)
+                self._next_id += 1
+                self._jobs[job.id] = job
         threading.Thread(
             target=self._pump, args=(job,), name=f"job-{job.id}-{name}", daemon=True
         ).start()

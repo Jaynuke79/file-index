@@ -652,7 +652,9 @@ def watch() -> None:
 
 @app.command()
 def browse(
-    host: str = typer.Option("127.0.0.1", help="Bind address (localhost only by default)."),
+    host: str = typer.Option(
+        "127.0.0.1", help="Bind address, loopback only: localhost, 127.0.0.0/8 or ::1."
+    ),
     port: int = typer.Option(8765, help="Port for the web UI."),
     open_browser: bool = typer.Option(
         True, "--open/--no-open", help="Open the UI in the default browser."
@@ -665,6 +667,28 @@ def browse(
     ),
 ) -> None:
     """Serve a local web gallery of indexed files and their captions."""
+    from typing import NoReturn
+
+    from rich.markup import escape
+
+    from . import web
+
+    def refuse(reason: web.NonLoopbackBindError) -> NoReturn:
+        console.print(
+            f"Refusing --host: {reason}. browse serves every indexed file without "
+            "authentication, so it binds loopback only until it has token authentication. "
+            f"For remote access, tunnel with matching ports: ssh -L {port}:127.0.0.1:{port} <host>",
+            style="red",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(2)
+
+    try:
+        web.parse_loopback_bind(host)
+    except web.NonLoopbackBindError as e:
+        refuse(e)
     try:
         cfg = load_config()
     except ConfigError as e:
@@ -676,17 +700,26 @@ def browse(
     if not cfg.db_path.exists():
         console.print("[red]No index found — run `file-index scan` first.[/red]")
         raise typer.Exit(1)
-    from .web import is_loopback, serve
 
-    if not is_loopback(host):
-        console.print(
-            f"[yellow]WARNING: binding to {host} exposes every indexed file "
-            "(original bytes, text, transcripts) unauthenticated to anyone "
-            "who can reach this address.[/yellow]"
+    def announce(url: str) -> None:
+        console.print(f"browse UI at [bold]{escape(url)}[/bold] (ctrl-c to stop)")
+
+    try:
+        web.serve(
+            cfg,
+            host=host,
+            port=port,
+            open_browser=open_browser,
+            prewarm=prewarm,
+            announce=announce,
         )
-
-    console.print(f"browse UI at [bold]http://{host}:{port}/[/bold] (ctrl-c to stop)")
-    serve(cfg, host=host, port=port, open_browser=open_browser, prewarm=prewarm)
+    except web.NonLoopbackBindError as e:
+        refuse(e)
+    except OSError as e:
+        console.print(
+            f"could not start browse on {host!r} port {port}: {e}", style="red", markup=False
+        )
+        raise typer.Exit(1) from None
 
 
 @app.command()

@@ -151,13 +151,14 @@ Data lives in `~/.local/share/file-index/` (`index.db`, logs, audit log,
 the index itself, delete that directory and `~/.config/file-index/` — indexed
 files on disk are never touched.
 
-`browse` serves a gallery at `http://127.0.0.1:8765/` (localhost only unless
-`--host` says otherwise): thumbnails for images/videos/PDFs, the VLM caption or
+`browse` serves a gallery at `http://127.0.0.1:8765/` (loopback only):
+thumbnails for images/videos/PDFs, the VLM caption or
 video/audio summary on each card, full-text search over everything indexed,
 kind filters, and a detail view with the original media, OCR text, EXIF,
 transcripts, and scene lists. It opens the DB read-only, so it is safe to keep
 running while `scan`/`deep` work. Flags: `--host`/`--port` change the bind
-(default `127.0.0.1:8765`), `--no-open` skips launching the browser, and
+(default `127.0.0.1:8765`; `--host` accepts only `localhost`, `127.0.0.0/8` or
+`::1`), `--no-open` skips launching the browser, and
 `--no-prewarm` skips the preview pre-warmer.
 
 Formats browsers can't render natively (HEIC photos, HEVC `.mov` video) are
@@ -170,14 +171,16 @@ stopped from the settings tab; `deep` builds the same cache as its last step.
 The UI is also a control panel: the settings tab edits roots, excludes,
 models, deep tuning, and limits in `config.yaml`, and the jobs tab launches
 and stops `scan`, `deep`, `reindex`, and `purge` (one at a time — they share
-the index and GPU). Writes are enabled only on loopback binds and are gated on
-a per-start CSRF token.
+the index and GPU). Writes are gated on a per-start CSRF token, and every
+write closes its connection after the response.
 
-On a loopback bind the server accepts only loopback `Host` headers and answers
-403 otherwise, so a website you visit cannot DNS-rebind to `127.0.0.1:8765` and
-read your index. `--host` beyond loopback disables that check (the machine's
-external names are unknowable) and serves every indexed file unauthenticated to
-anyone who can reach the address — `browse` prints a warning when you do it.
+The server accepts only loopback `Host` headers and answers 403 otherwise, so a
+website you visit cannot DNS-rebind to `127.0.0.1:8765` and read your index.
+Nothing `browse` serves is authenticated, so `--host` refuses any address
+beyond loopback (exit code 2) until the UI has token authentication. To reach
+it from another machine, tunnel over SSH with the same port on both ends, since
+the `Host` check includes the port:
+`ssh -L 8765:127.0.0.1:8765 <host>`, then open `http://127.0.0.1:8765/`.
 
 ## Safety model
 

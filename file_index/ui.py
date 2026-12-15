@@ -1,8 +1,7 @@
 """The browse UI: one self-contained page, no external assets.
 
 Kept in its own module because it is a large literal. `web.py` serves it and
-substitutes __CSRF_TOKEN__ and __WRITABLE__ per request; the page refuses to
-show write controls when the server reports itself read-only.
+substitutes __CSRF_TOKEN__ per request.
 """
 
 from __future__ import annotations
@@ -186,7 +185,6 @@ body.mscrolling, body.mscrolling * { cursor: all-scroll !important;
 <script>
 "use strict";
 const CSRF = "__CSRF_TOKEN__";
-const WRITABLE = __WRITABLE__;
 const state = { q: "", kind: "", captioned: false, offset: 0, total: 0, busy: false, done: false };
 const PAGE = 60;
 const ICONS = { image: "🖼", video: "🎬", audio: "🎧", pdf: "📄", text: "📄",
@@ -283,7 +281,7 @@ function panel(title, hint) {
 function listRow(text, onRemove, removeLabel) {
   const r = el("div", "row");
   r.appendChild(el("span", "grow", text));
-  if (WRITABLE && onRemove) {
+  if (onRemove) {
     const b = el("button", "act danger", removeLabel || "Remove");
     b.onclick = onRemove;
     r.appendChild(b);
@@ -297,14 +295,6 @@ async function renderSettings() {
   try { s = await getJSON("api/settings"); }
   catch (e) { body.textContent = ""; body.appendChild(panel("Settings unavailable", e.message)); return; }
   body.textContent = "";
-
-  if (!WRITABLE) {
-    const p = panel("Read-only",
-      "This server is bound to a non-loopback address, so settings and jobs are disabled. " +
-      "Restart `file-index browse` without --host to enable them.");
-    p.className = "panel";
-    body.appendChild(p);
-  }
 
   // roots
   const rp = panel("Indexed folders",
@@ -320,18 +310,16 @@ async function renderSettings() {
     }));
   }
   if (!s.roots.length) rp.appendChild(el("div", "hint", "No folders configured."));
-  if (WRITABLE) {
-    const add = el("div", "row");
-    const inp = el("input", "txt grow");
-    inp.placeholder = "/home/you/Documents";
-    inp.onkeydown = (e) => { if (e.key === "Enter") addRoot(inp.value); };
-    const browse = el("button", "act", "Browse…");
-    browse.onclick = () => openPicker(s.roots[0] || null);
-    const b = el("button", "act primary", "Add folder");
-    b.onclick = () => addRoot(inp.value);
-    add.append(inp, browse, b);
-    rp.appendChild(add);
-  }
+  const addRootRow = el("div", "row");
+  const rootInput = el("input", "txt grow");
+  rootInput.placeholder = "/home/you/Documents";
+  rootInput.onkeydown = (e) => { if (e.key === "Enter") addRoot(rootInput.value); };
+  const browse = el("button", "act", "Browse…");
+  browse.onclick = () => openPicker(s.roots[0] || null);
+  const addRootBtn = el("button", "act primary", "Add folder");
+  addRootBtn.onclick = () => addRoot(rootInput.value);
+  addRootRow.append(rootInput, browse, addRootBtn);
+  rp.appendChild(addRootRow);
   body.appendChild(rp);
 
   // excludes
@@ -343,21 +331,19 @@ async function renderSettings() {
       catch (e) { toast(e.message, true); }
     }));
   }
-  if (WRITABLE) {
-    const add = el("div", "row");
-    const inp = el("input", "txt grow");
-    inp.placeholder = "**/node_modules/**  or  /path/to/folder";
-    const b = el("button", "act primary", "Add pattern");
-    const go = async () => {
-      if (!inp.value.trim()) return;
-      try { await post("api/excludes", { pattern: inp.value }); toast("Added"); renderSettings(); }
-      catch (e) { toast(e.message, true); }
-    };
-    inp.onkeydown = (e) => { if (e.key === "Enter") go(); };
-    b.onclick = go;
-    add.append(inp, b);
-    ep.appendChild(add);
-  }
+  const addExcludeRow = el("div", "row");
+  const excludeInput = el("input", "txt grow");
+  excludeInput.placeholder = "**/node_modules/**  or  /path/to/folder";
+  const addExcludeBtn = el("button", "act primary", "Add pattern");
+  const addExclude = async () => {
+    if (!excludeInput.value.trim()) return;
+    try { await post("api/excludes", { pattern: excludeInput.value }); toast("Added"); renderSettings(); }
+    catch (e) { toast(e.message, true); }
+  };
+  excludeInput.onkeydown = (e) => { if (e.key === "Enter") addExclude(); };
+  addExcludeBtn.onclick = addExclude;
+  addExcludeRow.append(excludeInput, addExcludeBtn);
+  ep.appendChild(addExcludeRow);
   body.appendChild(ep);
 
   body.appendChild(sectionForm("Models", "Ollama model names and server URL. After changing " +
@@ -376,19 +362,17 @@ async function renderSettings() {
   const line = el("span", "grow", "…");
   line.id = "prewarm-line";
   row.appendChild(line);
-  if (WRITABLE) {
-    const b = el("button", "act danger", "Stop pre-warming");
-    b.id = "prewarm-stop";
-    b.disabled = true;
-    b.onclick = async () => {
-      try {
-        await post("api/prewarm/stop");
-        toast("Pre-warming stops after the current video");
-        refreshPrewarm();
-      } catch (e) { toast(e.message, true); }
-    };
-    row.appendChild(b);
-  }
+  const stopBtn = el("button", "act danger", "Stop pre-warming");
+  stopBtn.id = "prewarm-stop";
+  stopBtn.disabled = true;
+  stopBtn.onclick = async () => {
+    try {
+      await post("api/prewarm/stop");
+      toast("Pre-warming stops after the current video");
+      refreshPrewarm();
+    } catch (e) { toast(e.message, true); }
+  };
+  row.appendChild(stopBtn);
   pw.appendChild(row);
   body.appendChild(pw);
   refreshPrewarm();
@@ -433,28 +417,25 @@ function sectionForm(title, hint, section, values, editable) {
       inp = el("input", "txt");
       inp.value = v;
     }
-    inp.disabled = !WRITABLE;
     inputs[k] = inp;
     f.appendChild(inp);
     p.appendChild(f);
   }
-  if (WRITABLE) {
-    const row = el("div", "row");
-    const b = el("button", "act primary", "Save " + title.toLowerCase());
-    b.onclick = async () => {
-      const patch = {};
-      for (const [k, inp] of Object.entries(inputs)) {
-        patch[k] = inp.type === "checkbox" ? inp.checked : inp.value;
-      }
-      try {
-        const r = await post("api/settings/" + section, { values: patch });
-        const n = Object.keys(r.changed || {}).length;
-        toast(n ? `Saved ${n} change${n > 1 ? "s" : ""}` : "No changes");
-      } catch (e) { toast(e.message, true); }
-    };
-    row.appendChild(b);
-    p.appendChild(row);
-  }
+  const row = el("div", "row");
+  const b = el("button", "act primary", "Save " + title.toLowerCase());
+  b.onclick = async () => {
+    const patch = {};
+    for (const [k, inp] of Object.entries(inputs)) {
+      patch[k] = inp.type === "checkbox" ? inp.checked : inp.value;
+    }
+    try {
+      const r = await post("api/settings/" + section, { values: patch });
+      const n = Object.keys(r.changed || {}).length;
+      toast(n ? `Saved ${n} change${n > 1 ? "s" : ""}` : "No changes");
+    } catch (e) { toast(e.message, true); }
+  };
+  row.appendChild(b);
+  p.appendChild(row);
   return p;
 }
 
@@ -516,9 +497,7 @@ async function renderJobs() {
 
   if (!body._built) {
     body.textContent = "";
-    const p = panel("Run a job", WRITABLE
-      ? "One job runs at a time — scan and deep both write the index."
-      : "Disabled: this server is bound to a non-loopback address.");
+    const p = panel("Run a job", "One job runs at a time — scan and deep both write the index.");
     const row = el("div", "row");
     for (const j of JOBS) {
       const b = el("button", "act" + (j.name === "purge" ? " danger" : ""), j.label);
@@ -546,7 +525,7 @@ async function renderJobs() {
 
   for (const j of JOBS) {
     const b = $("run-" + j.name);
-    if (b) b.disabled = !WRITABLE || !!running;
+    if (b) b.disabled = !!running;
   }
 
   const lp = $("job-list-panel");
@@ -561,7 +540,7 @@ async function renderJobs() {
       : `${j.name} — ${j.returncode === 0 ? "done" : "exit " + j.returncode} in ${j.elapsed}s`;
     const span = el("span", "grow", label);
     r.append(dot, span);
-    if (j.running && WRITABLE) {
+    if (j.running) {
       const s = el("button", "act danger", j.stopping ? "Force stop" : "Stop");
       s.onclick = async (e) => {
         e.stopPropagation();
