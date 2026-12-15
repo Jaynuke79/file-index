@@ -40,7 +40,7 @@ PREVIEW_VIDEO_EXTS = {".mov"}
 # video_scenes covers videos whose deferred summary hasn't been generated yet.
 CAPTION_STAGES = (
     "vlm_image", "video_summary", "audio_summary", "pdf_scan_vlm",
-    "video_scenes", "pdf_text", "text",
+    "video_scenes", "pdf_text", "office", "text",
 )
 
 
