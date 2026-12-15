@@ -271,8 +271,13 @@ def _prewarm_previews_step(cfg, stop: dict) -> None:
     )
 
 
+_UNPRINTABLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs"})
+
+
 def _printable(text: str) -> str:
-    return "".join("\ufffd" if unicodedata.category(c) in ("Cc", "Cs") else c for c in text)
+    return "".join(
+        "\ufffd" if unicodedata.category(c) in _UNPRINTABLE_CATEGORIES else c for c in text
+    )
 
 
 def _hit_header(path: str, stamp: str | None, stage: str) -> Text:
