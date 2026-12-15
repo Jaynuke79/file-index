@@ -175,7 +175,7 @@ class Index:
             sqlite_vec.load(self.db)
             self.db.enable_load_extension(False)
             return True
-        except Exception:
+        except Exception:  # noqa: BLE001 — extension load can fail in many ways
             # Fall back to brute-force cosine search over the chunks.embedding blobs.
             return False
 

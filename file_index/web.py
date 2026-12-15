@@ -653,7 +653,7 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError as e:
             raise ValueError(f"invalid JSON body: {e}") from e
         if not isinstance(data, dict):
-            raise ValueError("expected a JSON object")
+            raise ValueError("expected a JSON object")  # noqa: TRY004 — callers map ValueError to HTTP 400
         return data
 
     # -- routing --
