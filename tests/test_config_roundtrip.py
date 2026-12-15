@@ -66,7 +66,7 @@ def test_non_integer_values_are_rejected_like_neighbours(tmp_path, section, key,
     root = tmp_path / "data"
     root.mkdir()
     path = _write_config(tmp_path, root, **{section: {key: bad}})
-    with pytest.raises((TypeError, ValueError)):
+    with pytest.raises(ConfigError, match=f"{section}.{key}"):
         load_config(path)
 
 

@@ -6,7 +6,9 @@ can be swapped without code changes.
 
 from __future__ import annotations
 
+import math
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -220,6 +222,96 @@ def _parse_agent_num_ctx(value: object) -> int:
     return value
 
 
+WORKERS_MAX = 64
+HASH_ALGOS = ("blake3", "sha256")
+WHISPER_DEVICES = ("cuda", "cpu", "auto")
+WHISPER_COMPUTE_TYPES = (
+    "default",
+    "auto",
+    "int8",
+    "int8_float16",
+    "int8_float32",
+    "int8_bfloat16",
+    "int16",
+    "float16",
+    "bfloat16",
+    "float32",
+)
+PRIORITY_KINDS = ("image", "audio", "video", "pdf_scan")
+DEDUP_DISTANCE_MAX = 64
+NEIGHBOR_CONTEXT_MAX = 100
+FALLBACK_INTERVAL_MAX_S = 86_400.0
+
+_DECIMAL = re.compile(r"[0-9]+(\.[0-9]+)?")
+
+
+def _bounded_int(key: str, value: object, low: int, high: int | None = None) -> int:
+    allowed = f"an integer >= {low}" if high is None else f"an integer between {low} and {high}"
+    error = ConfigError(f"{key} must be {allowed}, got {value!r}")
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise error
+    if isinstance(value, str):
+        text = value.strip()
+        if not (text.isascii() and text.isdigit()):
+            raise error
+        value = int(text)
+    if value < low or (high is not None and value > high):
+        raise error
+    return value
+
+
+def _bounded_float(key: str, value: object, low_exclusive: float, high: float) -> float:
+    allowed = f"a number greater than {low_exclusive:g} and at most {high:g}"
+    error = ConfigError(f"{key} must be {allowed}, got {value!r}")
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise error
+    if isinstance(value, str):
+        text = value.strip()
+        if not _DECIMAL.fullmatch(text):
+            raise error
+        value = text
+    try:
+        number = float(value)
+    except (OverflowError, ValueError):
+        raise error from None
+    if not math.isfinite(number) or not low_exclusive < number <= high:
+        raise error
+    return number
+
+
+def _strict_bool(key: str, value: object) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{key} must be true or false (an unquoted YAML boolean), got {value!r}")
+    return value
+
+
+def _choice(key: str, value: object, options: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or value not in options:
+        raise ConfigError(f"{key} must be one of {', '.join(options)}, got {value!r}")
+    return value
+
+
+def _parse_priority(value: object) -> list[str]:
+    allowed = f"a list of distinct kinds from {', '.join(PRIORITY_KINDS)}"
+    if not isinstance(value, list):
+        raise ConfigError(f"deep.priority must be {allowed}, got {value!r}")
+    for kind in value:
+        if not isinstance(kind, str) or kind not in PRIORITY_KINDS:
+            raise ConfigError(f"deep.priority must be {allowed}, got {value!r}")
+    if len(set(value)) != len(value):
+        raise ConfigError(f"deep.priority must be {allowed}, got {value!r}")
+    return list(value)
+
+
+def _section(raw: dict, name: str) -> dict:
+    section = raw.get(name)
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ConfigError(f"{name} must be a mapping, got {section!r}")
+    return section
+
+
 def load_config(path: Path | None = None) -> Config:
     path = path or DEFAULT_CONFIG_PATH
     if not path.exists():
@@ -247,37 +339,74 @@ def load_config(path: Path | None = None) -> Config:
         ollama_url=m.get("ollama_url", cfg.models.ollama_url),
         agent_num_ctx=_parse_agent_num_ctx(m.get("agent_num_ctx", cfg.models.agent_num_ctx)),
     )
-    li = raw.get("limits", {})
-    cfg.limits = LimitsConfig(
-        text_size_cap=int(li.get("text_size_cap", cfg.limits.text_size_cap)),
-        chunk_tokens=int(li.get("chunk_tokens", cfg.limits.chunk_tokens)),
-        chunk_overlap_tokens=int(li.get("chunk_overlap_tokens", cfg.limits.chunk_overlap_tokens)),
-        max_retries=int(li.get("max_retries", cfg.limits.max_retries)),
-        hash_algo=li.get("hash_algo", cfg.limits.hash_algo),
-        max_file_size=int(li.get("max_file_size", cfg.limits.max_file_size)),
+    li = _section(raw, "limits")
+    limits = cfg.limits
+    chunk_tokens = _bounded_int(
+        "limits.chunk_tokens", li.get("chunk_tokens", limits.chunk_tokens), 1
     )
-    d = raw.get("deep", {})
+    overlap = _bounded_int(
+        "limits.chunk_overlap_tokens",
+        li.get("chunk_overlap_tokens", limits.chunk_overlap_tokens),
+        0,
+    )
+    if overlap >= chunk_tokens:
+        raise ConfigError(
+            f"limits.chunk_overlap_tokens must be less than limits.chunk_tokens "
+            f"({chunk_tokens}), got {li.get('chunk_overlap_tokens', limits.chunk_overlap_tokens)!r}"
+        )
+    cfg.limits = LimitsConfig(
+        text_size_cap=_bounded_int(
+            "limits.text_size_cap", li.get("text_size_cap", limits.text_size_cap), 1
+        ),
+        chunk_tokens=chunk_tokens,
+        chunk_overlap_tokens=overlap,
+        max_retries=_bounded_int(
+            "limits.max_retries", li.get("max_retries", limits.max_retries), 1
+        ),
+        hash_algo=_choice("limits.hash_algo", li.get("hash_algo", limits.hash_algo), HASH_ALGOS),
+        max_file_size=_bounded_int(
+            "limits.max_file_size", li.get("max_file_size", limits.max_file_size), 1
+        ),
+    )
+    d = _section(raw, "deep")
+    deep = cfg.deep
+
+    def deep_int(key: str, low: int, high: int | None = None) -> int:
+        return _bounded_int(f"deep.{key}", d.get(key, getattr(deep, key)), low, high)
+
+    def deep_bool(key: str) -> bool:
+        return _strict_bool(f"deep.{key}", d.get(key, getattr(deep, key)))
+
     cfg.deep = DeepConfig(
-        priority=d.get("priority", cfg.deep.priority),
-        newest_first=bool(d.get("newest_first", cfg.deep.newest_first)),
-        video_frames_per_scene=int(
-            d.get("video_frames_per_scene", cfg.deep.video_frames_per_scene)
+        priority=_parse_priority(d.get("priority", deep.priority)),
+        newest_first=deep_bool("newest_first"),
+        video_frames_per_scene=deep_int("video_frames_per_scene", 1, 2),
+        video_fallback_interval_s=_bounded_float(
+            "deep.video_fallback_interval_s",
+            d.get("video_fallback_interval_s", deep.video_fallback_interval_s),
+            0.0,
+            FALLBACK_INTERVAL_MAX_S,
         ),
-        video_fallback_interval_s=float(
-            d.get("video_fallback_interval_s", cfg.deep.video_fallback_interval_s)
+        whisper_device=_choice(
+            "deep.whisper_device",
+            d.get("whisper_device", deep.whisper_device),
+            WHISPER_DEVICES,
         ),
-        whisper_device=d.get("whisper_device", cfg.deep.whisper_device),
-        whisper_compute_type=d.get("whisper_compute_type", cfg.deep.whisper_compute_type),
-        prefetch_files=int(d.get("prefetch_files", cfg.deep.prefetch_files)),
-        video_frame_workers=int(d.get("video_frame_workers", cfg.deep.video_frame_workers)),
-        video_max_scenes=int(d.get("video_max_scenes", cfg.deep.video_max_scenes)),
-        video_dedup_frames=bool(d.get("video_dedup_frames", cfg.deep.video_dedup_frames)),
-        video_dedup_distance=int(d.get("video_dedup_distance", cfg.deep.video_dedup_distance)),
-        neighbor_context=int(d.get("neighbor_context", cfg.deep.neighbor_context)),
-        defer_video_summaries=bool(d.get("defer_video_summaries", cfg.deep.defer_video_summaries)),
-        video_caption_workers=int(d.get("video_caption_workers", cfg.deep.video_caption_workers)),
-        transcript_workers=int(d.get("transcript_workers", cfg.deep.transcript_workers)),
-        summary_workers=int(d.get("summary_workers", cfg.deep.summary_workers)),
+        whisper_compute_type=_choice(
+            "deep.whisper_compute_type",
+            d.get("whisper_compute_type", deep.whisper_compute_type),
+            WHISPER_COMPUTE_TYPES,
+        ),
+        prefetch_files=deep_int("prefetch_files", 0, WORKERS_MAX),
+        video_frame_workers=deep_int("video_frame_workers", 1, WORKERS_MAX),
+        video_max_scenes=deep_int("video_max_scenes", 0),
+        video_dedup_frames=deep_bool("video_dedup_frames"),
+        video_dedup_distance=deep_int("video_dedup_distance", 0, DEDUP_DISTANCE_MAX),
+        neighbor_context=deep_int("neighbor_context", 0, NEIGHBOR_CONTEXT_MAX),
+        defer_video_summaries=deep_bool("defer_video_summaries"),
+        video_caption_workers=deep_int("video_caption_workers", 1, WORKERS_MAX),
+        transcript_workers=deep_int("transcript_workers", 1, WORKERS_MAX),
+        summary_workers=deep_int("summary_workers", 1, WORKERS_MAX),
     )
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     return cfg
