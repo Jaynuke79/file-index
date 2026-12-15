@@ -233,9 +233,9 @@ agent CLI ← search/organize tools ← index
 .venv/bin/pytest
 ```
 
-178 tests, no GPU or network required — models and Whisper are mocked, and the
+214 tests, no GPU or network required — models and Whisper are mocked, and the
 7 tests that need real ffmpeg generate their own clips and skip when it is
-absent (171 pass and 7 skip without it).
+absent (207 pass and 7 skip without it).
 
 - **Indexing**: crawler incremental logic (unchanged/modified/moved/deleted,
   excludes, symlinks), chunking, queue kill/resume, tier-2 priority ordering,
