@@ -229,7 +229,7 @@ def test_apply_refuses_action_escaping_roots(tools, monkeypatch, tmp_path):
         lambda c, i, d: OrganizePlan("s", [PlanAction("move", str(src), str(outside), "r")]),
     )
 
-    result = CliRunner().invoke(cli.app, ["organize", str(root), "--apply"], input="y\n")
+    CliRunner().invoke(cli.app, ["organize", str(root), "--apply"], input="y\n")
     assert not outside.exists()  # PermissionError caught and reported
     assert src.exists()
 

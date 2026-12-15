@@ -59,7 +59,7 @@ def test_model_swap_marks_only_that_stage_stale(tmp_env):
 
 def test_stage_filter_and_force(tmp_env):
     cfg, index, root = tmp_env
-    img = _add(index, root / "a.png", "image", "vlm_image", "image-0.9+old")
+    _add(index, root / "a.png", "image", "vlm_image", "image-0.9+old")
     _add(index, root / "b.txt", "text", "text", "text-0.1")
 
     only = find_stale(index, cfg, stages=["vlm_image"])

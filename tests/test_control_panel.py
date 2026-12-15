@@ -126,7 +126,6 @@ def test_directory_listing_returns_dirs_only(tmp_path):
 
 def test_job_runs_and_captures_output():
     runner = JobRunner()
-    runner_cmd = {"echo": ["-c", "print('hello from job')"]}
     # exercise the real machinery with a harmless command
     from file_index import jobs as jobs_mod
 
