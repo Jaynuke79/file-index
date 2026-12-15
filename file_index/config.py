@@ -202,6 +202,24 @@ class ConfigError(Exception):
     pass
 
 
+AGENT_NUM_CTX_MIN = 512
+AGENT_NUM_CTX_MAX = 1_048_576
+
+
+def _parse_agent_num_ctx(value: object) -> int:
+    allowed = f"an integer between {AGENT_NUM_CTX_MIN} and {AGENT_NUM_CTX_MAX}"
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ConfigError(f"models.agent_num_ctx must be {allowed}, got {value!r}")
+    if isinstance(value, str):
+        text = value.strip()
+        if not (text.isascii() and text.isdigit()):
+            raise ConfigError(f"models.agent_num_ctx must be {allowed}, got {value!r}")
+        value = int(text)
+    if not AGENT_NUM_CTX_MIN <= value <= AGENT_NUM_CTX_MAX:
+        raise ConfigError(f"models.agent_num_ctx must be {allowed}, got {value!r}")
+    return value
+
+
 def load_config(path: Path | None = None) -> Config:
     path = path or DEFAULT_CONFIG_PATH
     if not path.exists():
@@ -229,7 +247,7 @@ def load_config(path: Path | None = None) -> Config:
         embed=m.get("embed", cfg.models.embed),
         whisper=m.get("whisper", cfg.models.whisper),
         ollama_url=m.get("ollama_url", cfg.models.ollama_url),
-        agent_num_ctx=int(m.get("agent_num_ctx", cfg.models.agent_num_ctx)),
+        agent_num_ctx=_parse_agent_num_ctx(m.get("agent_num_ctx", cfg.models.agent_num_ctx)),
     )
     li = raw.get("limits", {})
     cfg.limits = LimitsConfig(

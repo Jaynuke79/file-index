@@ -1,7 +1,7 @@
 import pytest
 import yaml
 
-from file_index.config import load_config
+from file_index.config import ConfigError, load_config
 
 NON_DEFAULTS = {
     "models": {"agent_num_ctx": 16384},
@@ -56,7 +56,6 @@ def test_missing_keys_keep_defaults(tmp_path):
 @pytest.mark.parametrize(
     "section,key",
     [
-        ("models", "agent_num_ctx"),
         ("deep", "video_caption_workers"),
         ("deep", "transcript_workers"),
         ("deep", "summary_workers"),
@@ -89,3 +88,30 @@ def test_control_panel_save_preserves_these_fields(tmp_path):
     cfg = load_config(path)
     control.update_section(cfg, "deep", {"prefetch_files": 2})
     _assert_non_defaults(load_config(path))
+
+
+def _load_with_num_ctx(tmp_path, value):
+    root = tmp_path / "data"
+    root.mkdir(exist_ok=True)
+    path = _write_config(tmp_path, root, models={"agent_num_ctx": value})
+    return load_config(path)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, False, 0, -1, 511, 1_048_577, 10**12, 4096.5, 4096.0, "4096.5", "abc", "", "-5", "0x1000", None, [4096], {"a": 1}],
+)
+def test_agent_num_ctx_rejects_invalid_values(tmp_path, value):
+    with pytest.raises(ConfigError, match="models.agent_num_ctx.*512.*1048576"):
+        _load_with_num_ctx(tmp_path, value)
+
+
+@pytest.mark.parametrize("value,expected", [(512, 512), (1_048_576, 1_048_576), ("8192", 8192), (65536, 65536)])
+def test_agent_num_ctx_accepts_values_in_range(tmp_path, value, expected):
+    assert _load_with_num_ctx(tmp_path, value).models.agent_num_ctx == expected
+
+
+def test_custom_agent_num_ctx_round_trips_through_save(tmp_path):
+    cfg = _load_with_num_ctx(tmp_path, 65536)
+    cfg.save()
+    assert load_config(cfg.config_path).models.agent_num_ctx == 65536
