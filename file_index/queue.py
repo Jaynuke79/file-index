@@ -757,7 +757,6 @@ class Tier2Worker:
                 log.warning("audio summary failed for %s: %s", path, e)
 
     def _process_video(self, item, path: Path, prep: dict | None = None) -> str | None:
-        from .extractors import audio as audio_ex
         from .extractors import video as video_ex
 
         defer = self.config.deep.defer_video_summaries

@@ -5,7 +5,6 @@ returned scenes with empty caption lists, the worker stored an empty
 video_scenes body and advanced the item to done, and nothing ever retried it.
 """
 
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest

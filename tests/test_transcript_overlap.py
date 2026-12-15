@@ -1,6 +1,5 @@
 """Background transcription overlap, scene capping, frame dedup, keep_alive."""
 
-import json
 from pathlib import Path
 
 import file_index.extractors.video as video_ex

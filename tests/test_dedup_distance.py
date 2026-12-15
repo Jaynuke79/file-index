@@ -1,6 +1,5 @@
 """The frame-dedup threshold is tunable from config, not a hardcoded constant."""
 
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest

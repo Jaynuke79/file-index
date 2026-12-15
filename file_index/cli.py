@@ -6,7 +6,6 @@ import logging
 import re
 import shutil
 import signal
-import sys
 import unicodedata
 from pathlib import Path
 

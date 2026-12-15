@@ -1,8 +1,6 @@
 """Deferred video summaries: captions/transcripts store immediately, the
 summary runs in an end-of-run sweep with the agent model loaded once."""
 
-from pathlib import Path
-
 import file_index.extractors.video as video_ex
 from file_index.config import load_config
 from file_index.queue import Tier2Worker

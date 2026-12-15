@@ -6,7 +6,6 @@ body and was marked done, indistinguishable from a genuinely captioned video.
 One real .avi logged 1508 frame-extraction failures this way.
 """
 
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
