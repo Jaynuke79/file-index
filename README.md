@@ -12,7 +12,8 @@ faster-whisper (CUDA).
 
 - Linux, Python 3.11+, NVIDIA GPU recommended (Whisper + big models)
 - [Ollama](https://ollama.com) running locally (`ollama serve`)
-- `ffmpeg` (`sudo apt install ffmpeg`) for audio/video
+- `ffmpeg` (`sudo apt install ffmpeg`) for audio/video. `deep` stops before touching
+  any file while audio/video is queued and ffmpeg or faster-whisper is missing.
 - Models (pulled on demand by `init`): `qwen3:30b-a3b` (agent),
   `qwen2.5vl:32b` (vision), `nomic-embed-text` (embeddings).
   Whisper `large-v3` weights are downloaded by faster-whisper on first use.

@@ -1,9 +1,17 @@
 """Deferred video summaries: captions/transcripts store immediately, the
 summary runs in an end-of-run sweep with the agent model loaded once."""
 
+import pytest
+
 import file_index.extractors.video as video_ex
+import file_index.queue as queue_mod
 from file_index.config import load_config
 from file_index.queue import Tier2Worker
+
+
+@pytest.fixture(autouse=True)
+def _ffmpeg_present(monkeypatch):
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
 
 
 class FakeOllama:

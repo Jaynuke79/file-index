@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import random
+import shutil
 import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -195,14 +196,19 @@ class Tier2Worker:
 
     def _transcription_blocked(self) -> str | None:
         """Why audio/video queued for transcription cannot be processed at all
-        (faster-whisper missing), or None."""
+        (faster-whisper or ffmpeg missing), or None."""
         try:
             installed = importlib.util.find_spec("faster_whisper") is not None
         except ValueError:
             installed = True
         except ImportError:
             installed = False
-        if installed:
+        reasons = []
+        if not installed:
+            reasons.append(audio_ex.FASTER_WHISPER_MISSING)
+        if not shutil.which("ffmpeg"):
+            reasons.append(audio_ex.FFMPEG_MISSING)
+        if not reasons:
             return None
         n = self.index.db.execute(
             "SELECT COUNT(*) n FROM queue q JOIN files f ON f.id=q.file_id "
@@ -212,7 +218,7 @@ class Tier2Worker:
         ).fetchone()["n"]
         if not n:
             return None
-        return f"{audio_ex.FASTER_WHISPER_MISSING} {n} audio/video file(s) are blocked."
+        return f"{' '.join(reasons)} {n} audio/video file(s) are blocked."
 
     def _record_failure(
         self, item, exc: BaseException, retry_status: str | None = None
@@ -251,6 +257,7 @@ class Tier2Worker:
         log.warning("model unavailable on %s, retrying in %.0fs: %s", item["path"], delay, failure)
         self.index.defer(item["id"], f"transient: {failure}", delay, status)
         self.index.commit()
+        self._ollama_calls_ok = 0
         self._consecutive_transient += 1
         if self._consecutive_transient >= BREAKER_THRESHOLD:
             return RunStop(f"model unreachable: {failure}")

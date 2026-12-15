@@ -100,8 +100,8 @@ CREATE TABLE IF NOT EXISTS queue (
     error TEXT,
     retries INTEGER DEFAULT 0,
     updated_at REAL,
-    not_before REAL,               -- earliest dispatch time after an outage deferral; NULL = now
-    outage_count INTEGER NOT NULL DEFAULT 0,  -- consecutive outage deferrals (backoff exponent)
+    not_before REAL,
+    outage_count INTEGER NOT NULL DEFAULT 0,
     UNIQUE(file_id, tier)
 );
 CREATE INDEX IF NOT EXISTS idx_queue_status ON queue(status, tier);
@@ -611,6 +611,16 @@ class Index:
         if kind == "video" and "video_scenes" in stages:
             return PENDING_SUMMARY if "video_transcript" in stages else PENDING_TRANSCRIPT
         return PENDING_DEEP
+
+    def count_waiting(
+        self, path_prefix: str | None = None, error: str | None = None, kind: str | None = None
+    ) -> int:
+        where, params = self._tier2_scope(
+            "q.status LIKE 'pending%' AND q.not_before IS NOT NULL", path_prefix, error, kind
+        )
+        return self.db.execute(
+            f"SELECT COUNT(*) n FROM queue q JOIN files f ON f.id=q.file_id WHERE {where}", params
+        ).fetchone()["n"]
 
     def release_waiting(
         self, path_prefix: str | None = None, error: str | None = None, kind: str | None = None

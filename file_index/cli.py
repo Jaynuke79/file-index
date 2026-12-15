@@ -718,7 +718,10 @@ def _retry_waiting(
     index: Index, prefix: str | None, error: str | None, kind: str | None, dry_run: bool
 ) -> None:
     if dry_run:
-        console.print("[dim]--dry-run: nothing was released[/dim]")
+        n = index.count_waiting(prefix, error, kind)
+        console.print(
+            f"[dim]--dry-run: would release {n} waiting item(s); nothing was released[/dim]"
+        )
         return
     released = index.release_waiting(prefix, error, kind)
     console.print(f"released [green]{released}[/green] waiting item(s) for the next `deep` run")

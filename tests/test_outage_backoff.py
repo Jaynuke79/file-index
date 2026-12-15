@@ -365,3 +365,21 @@ def test_run_reports_an_unreachable_ollama_instead_of_raising(tmp_env):
 
     assert result == {"done": 0, "failed": 0, "stopped": "Ollama is not reachable at http://x"}
     assert _queue_row(index, fid)["retries"] == 0
+
+
+def test_healthy_calls_before_an_outage_do_not_make_deferrals_give_up(tmp_env):
+    cfg, index, root = tmp_env
+    other = _add_image(index, root, "other.jpg", mtime=50.0)
+    other_item = index.db.execute(
+        "SELECT q.*, f.path FROM queue q JOIN files f ON f.id=q.file_id WHERE q.file_id=?",
+        (other,),
+    ).fetchone()
+    fid, item = _item_with_outages(index, root, OUTAGE_GIVE_UP)
+    worker = _worker(cfg, index)
+    worker._ollama_ok()
+    worker._record_failure(other_item, requests.ConnectionError("refused"))
+
+    worker._record_failure(item, requests.ConnectionError("refused"))
+
+    row = _queue_row(index, fid)
+    assert (row["retries"], row["outage_count"]) == (0, OUTAGE_GIVE_UP + 1)

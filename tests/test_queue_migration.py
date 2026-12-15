@@ -157,3 +157,10 @@ def test_peek_pending_skips_items_until_not_before(tmp_env):
 def test_schema_declares_the_columns_for_fresh_databases():
     assert "not_before REAL" in index_mod.SCHEMA
     assert "outage_count INTEGER NOT NULL DEFAULT 0" in index_mod.SCHEMA
+
+
+def test_new_queue_columns_carry_no_restating_comments():
+    block = index_mod.SCHEMA.split("CREATE TABLE IF NOT EXISTS queue")[1].split(");")[0]
+    for line in block.splitlines():
+        if "not_before" in line or "outage_count" in line:
+            assert "--" not in line

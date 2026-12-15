@@ -25,6 +25,7 @@ FASTER_WHISPER_MISSING = (
     "faster-whisper is not installed in this environment "
     "(`pip install faster-whisper`); transcription cannot run."
 )
+FFMPEG_MISSING = "ffmpeg is not installed (`sudo apt install ffmpeg`); audio cannot be extracted."
 
 
 class TranscriberUnavailable(RunStop):

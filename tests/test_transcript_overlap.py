@@ -2,10 +2,18 @@
 
 from pathlib import Path
 
+import pytest
+
 import file_index.extractors.video as video_ex
+import file_index.queue as queue_mod
 from file_index.config import Config, load_config
 from file_index.ollama_client import OllamaClient
 from file_index.queue import Tier2Worker
+
+
+@pytest.fixture(autouse=True)
+def _ffmpeg_present(monkeypatch):
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
 
 
 class FakeOllama:

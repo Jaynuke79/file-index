@@ -23,6 +23,11 @@ TRANSCRIPT = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _ffmpeg_present(monkeypatch):
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+
+
 def _add(index, root, name, kind, status=PENDING_DEEP, mtime=100.0):
     path = root / name
     path.write_bytes(b"fake media")
@@ -276,3 +281,37 @@ def test_inline_transcription_that_works_still_summarizes(inline_video, monkeypa
     assert outcome is None
     assert index.get_content(fid, "video_transcript")
     assert index.get_content(fid, "video_summary")
+
+
+def test_run_refuses_to_start_when_audio_is_queued_and_ffmpeg_is_missing(tmp_env, monkeypatch):
+    cfg, index, root = tmp_env
+    fid, _ = _add(index, root, "a.mp3", "audio")
+    vid, _ = _add(index, root, "v.mp4", "video")
+    image_fid, _ = _add(index, root, "b.jpg", "image")
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: None)
+    worker = _worker(cfg, index)
+
+    result = worker.run()
+
+    assert result["done"] == 0 and result["failed"] == 0
+    assert "ffmpeg" in result["stopped"] and "2 audio/video" in result["stopped"]
+    worker.client.generate.assert_not_called()
+    for f in (fid, vid, image_fid):
+        row = _row(index, f)
+        assert (row["status"], row["retries"]) == (PENDING_DEEP, 0)
+
+
+def test_missing_ffmpeg_does_not_block_a_queue_without_audio(tmp_env, monkeypatch):
+    cfg, index, root = tmp_env
+    _add(index, root, "b.jpg", "image")
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(
+        queue_mod.image_ex,
+        "analyze_image",
+        lambda *a, **k: (
+            {"description": "x", "ocr_text": "", "type": "photo", "objects": []},
+            "raw",
+            False,
+        ),
+    )
+    assert _worker(cfg, index).run() == {"done": 1, "failed": 0, "stopped": None}

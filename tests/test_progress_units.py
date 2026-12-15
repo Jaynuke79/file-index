@@ -6,9 +6,17 @@ and as still pending.
 
 from unittest.mock import MagicMock
 
+import pytest
+
 import file_index.extractors.video as video_ex
+import file_index.queue as queue_mod
 from file_index.index import PENDING_DEEP, PENDING_SUMMARY, PENDING_TRANSCRIPT
 from file_index.queue import Tier2Worker
+
+
+@pytest.fixture(autouse=True)
+def _ffmpeg_present(monkeypatch):
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
 
 
 class FakeOllama:

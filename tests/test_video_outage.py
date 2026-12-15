@@ -7,10 +7,16 @@ from unittest.mock import MagicMock
 import pytest
 import requests
 
+import file_index.queue as queue_mod
 from file_index.extractors import video as video_ex
 from file_index.failures import RunStop, Transient
 from file_index.index import PENDING_DEEP
 from file_index.queue import Tier2Worker
+
+
+@pytest.fixture(autouse=True)
+def _ffmpeg_present(monkeypatch):
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
 
 
 @pytest.fixture

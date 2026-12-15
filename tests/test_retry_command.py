@@ -223,3 +223,13 @@ def test_cli_rejects_empty_filters_instead_of_widening(run_cli, flag):
     assert result.exit_code == 1
     assert "must not be empty" in result.output
     assert _row(index, ids["image"])["status"] == FAILED
+
+
+def test_cli_waiting_dry_run_counts_the_scoped_waiting_items(run_cli):
+    run, index, root, _ids = run_cli
+    _failed(index, root, "w.jpg", "image", status=PENDING_DEEP)
+    _failed(index, root, "w.mp3", "audio", status=PENDING_DEEP)
+    result = run("--waiting", "--dry-run", "--kind", "audio")
+    assert result.exit_code == 0
+    assert "would release 1 waiting" in result.output
+    assert _row(index, index.select_failed()[0]["file_id"])["not_before"] is not None
