@@ -90,8 +90,7 @@ def validate_vlm_json(raw: str) -> dict | None:
     # tolerate markdown fences
     if raw.startswith("```"):
         raw = raw.strip("`")
-        if raw.startswith("json"):
-            raw = raw[4:]
+        raw = raw.removeprefix("json")
     start, end = raw.find("{"), raw.rfind("}")
     if start == -1 or end == -1:
         return None
