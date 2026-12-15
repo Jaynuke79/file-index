@@ -39,7 +39,7 @@ def _captions_with(distance, hashes, **kw):
 
 
 def test_distance_controls_how_much_is_skipped(vid, monkeypatch):
-    cfg, index, path, fid = vid
+    _cfg, _index, path, _fid = vid
     # Pairwise hamming distances are all >= 4, so the threshold alone decides:
     # at distance 2 every frame survives; at 6 each is folded into an earlier
     # one until something sits 8 bits away.
@@ -88,7 +88,7 @@ def test_default_distance_matches_the_historical_constant(vid, monkeypatch):
 
 
 def test_worker_passes_the_configured_distance(vid, monkeypatch):
-    cfg, index, path, fid = vid
+    cfg, index, path, _fid = vid
     cfg.deep.video_dedup_distance = 9
     seen = {}
     monkeypatch.setattr(

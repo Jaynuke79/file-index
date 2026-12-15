@@ -198,14 +198,14 @@ def test_keep_alive_sent_when_set(monkeypatch):
 
 
 def test_worker_pins_models_during_run(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, index, _root = tmp_env
     client = FakeOllama()
     Tier2Worker(cfg, index, client=client).run()  # empty queue
     assert client.keep_alive == -1
 
 
 def test_new_config_defaults_and_round_trip(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, _index, _root = tmp_env
     fresh = Config()
     assert fresh.deep.prefetch_files == 4
     assert fresh.deep.video_max_scenes == 40

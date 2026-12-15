@@ -38,7 +38,7 @@ def audio_item(tmp_env):
 
 
 def test_audio_defers_instead_of_transcribing_inline(audio_item):
-    cfg, index, path, fid, worker = audio_item
+    _cfg, index, path, fid, worker = audio_item
     item = index.next_pending(tier=2)
 
     outcome = worker._process(item, path, None)
@@ -50,7 +50,7 @@ def test_audio_defers_instead_of_transcribing_inline(audio_item):
 
 
 def test_background_transcription_uses_cpu_and_stores_whisper_stage(audio_item, monkeypatch):
-    cfg, index, path, fid, worker = audio_item
+    _cfg, index, _path, fid, worker = audio_item
     from file_index.extractors import audio as audio_ex
 
     calls = []
@@ -83,7 +83,7 @@ def test_background_transcription_uses_cpu_and_stores_whisper_stage(audio_item, 
 
 
 def test_summary_sweep_writes_audio_summary(audio_item):
-    cfg, index, path, fid, worker = audio_item
+    _cfg, index, path, fid, worker = audio_item
     worker._store_transcript(fid, TRANSCRIPT, "audio")
     item = index.next_pending(tier=2)
     index.set_queue_status(item["id"], PENDING_SUMMARY)
@@ -100,7 +100,7 @@ def test_summary_sweep_writes_audio_summary(audio_item):
 
 
 def test_silent_audio_produces_no_summary(audio_item):
-    cfg, index, path, fid, worker = audio_item
+    _cfg, index, path, fid, worker = audio_item
     item = index.next_pending(tier=2)
     index.set_queue_status(item["id"], PENDING_SUMMARY)
     index.commit()
@@ -131,7 +131,7 @@ def test_inline_mode_still_available(audio_item, monkeypatch):
 def test_interrupted_run_resumes_pending_audio(audio_item, monkeypatch):
     """A killed run leaves the audio item in pending_transcript; the next run
     picks it up without redoing anything."""
-    cfg, index, path, fid, worker = audio_item
+    cfg, index, _path, fid, _worker = audio_item
     from file_index.extractors import audio as audio_ex
 
     monkeypatch.setattr(audio_ex, "transcribe", lambda *a, **k: TRANSCRIPT)

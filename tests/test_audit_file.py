@@ -10,7 +10,7 @@ def _lines(cfg):
 
 
 def test_repeated_mirroring_appends_each_row_once(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, index, _root = tmp_env
     index.audit("move", "/a/x", "/b/x", "grouping")
     index.audit("mkdir", None, "/b", "new folder")
 
@@ -33,7 +33,7 @@ def test_repeated_mirroring_appends_each_row_once(tmp_env):
 def test_mirror_survives_reopen(tmp_env):
     from file_index.index import Index
 
-    cfg, index, root = tmp_env
+    cfg, index, _root = tmp_env
     index.audit("move", "/a/x", "/b/x", "grouping")
     _append_audit_file(cfg, index)
 

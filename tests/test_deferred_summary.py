@@ -153,7 +153,7 @@ def test_neighbor_context_falls_back_to_scene_captions(tmp_env):
 
 
 def test_defer_flag_config_round_trip(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, _index, _root = tmp_env
     cfg.deep.defer_video_summaries = False
     cfg.save(cfg.config_path)
     assert load_config(cfg.config_path).deep.defer_video_summaries is False

@@ -686,7 +686,7 @@ class Tier2Worker:
         with tempfile.TemporaryDirectory(prefix="file-index-pdf-") as tmp:
             for pno in scanned_pages[:50]:  # sanity cap per document
                 img = pdf_ex.rasterize_page(path, pno, Path(tmp) / f"p{pno}.png")
-                data, raw, degraded = image_ex.analyze_image(
+                data, raw, _degraded = image_ex.analyze_image(
                     self.client, self.config.models.vision, img
                 )
                 text = image_ex.vlm_body_text(data) if data else raw

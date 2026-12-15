@@ -21,7 +21,7 @@ def _add(index, path, kind, stage, version, mime="application/octet-stream"):
 
 
 def test_model_dependent_stages_carry_the_model(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, _index, _root = tmp_env
     assert stage_version("vlm_image", cfg) == f"image-1.2+{cfg.models.vision}"
     assert stage_version("video_summary", cfg) == f"video-1.0+{cfg.models.agent}"
     assert stage_version("whisper", cfg) == f"whisper-large-v3-1.0+{cfg.models.whisper}"
@@ -143,7 +143,7 @@ def test_reindex_cli_reports_up_to_date(tmp_env, monkeypatch):
 
 
 def test_reindex_cli_rejects_unknown_stage(tmp_env, monkeypatch):
-    cfg, index, root = tmp_env
+    cfg, index, _root = tmp_env
     monkeypatch.setattr(cli, "_load", lambda: (cfg, index))
     result = CliRunner().invoke(cli.app, ["reindex", "-s", "bogus", "--yes"])
     assert result.exit_code == 1
@@ -160,7 +160,7 @@ def test_worker_stamps_model_aware_versions(tmp_env):
 
     from file_index.queue import Tier2Worker
 
-    cfg, index, root = tmp_env
+    cfg, index, _root = tmp_env
     worker = Tier2Worker(cfg, index, client=MagicMock())
     assert worker._version("vlm_image") == f"image-1.2+{cfg.models.vision}"
     assert worker._version("video_transcript") == (f"whisper-large-v3-1.0+{cfg.models.whisper}")

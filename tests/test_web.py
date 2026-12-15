@@ -142,7 +142,7 @@ def _get(url, headers=None):
 
 def test_http_index_and_api(server):
     base, ids = server
-    status, headers, body = _get(base + "/")
+    status, _headers, body = _get(base + "/")
     assert status == 200 and b"<title>file-index</title>" in body
 
     status, _, body = _get(base + "/api/files?kind=image")
@@ -293,7 +293,7 @@ def test_preview_status_polls_pending_then_ready(previews):
 
 
 def test_preview_status_unknown_id_404(previews):
-    base, ids, cfg = previews
+    base, _ids, _cfg = previews
     status, _, _ = _get(f"{base}/api/preview/999999")
     assert status == 404
 
@@ -438,7 +438,7 @@ def test_host_header_validation_blocks_rebinding(server):
     must be rejected even though it reaches the loopback socket."""
     import http.client
 
-    base, ids = server
+    base, _ids = server
     port = int(base.rsplit(":", 1)[1])
 
     def get_with_host(host_header):
@@ -468,7 +468,7 @@ def test_non_loopback_bind_skips_host_filtering(populated):
     can't enumerate the machine's names, so it is disabled (with a CLI warning)."""
     import http.client
 
-    cfg, ids = populated
+    cfg, _ids = populated
     srv = make_server(cfg, host="0.0.0.0", port=0)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()

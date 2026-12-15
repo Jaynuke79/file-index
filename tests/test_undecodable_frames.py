@@ -32,7 +32,7 @@ def vid(tmp_env, monkeypatch):
 
 
 def test_undecodable_video_is_flagged_and_gives_up_early(vid, monkeypatch):
-    cfg, index, path, fid = vid
+    _cfg, _index, path, _fid = vid
     calls = []
     monkeypatch.setattr(
         video_ex,
@@ -62,7 +62,7 @@ def test_undecodable_video_is_flagged_and_gives_up_early(vid, monkeypatch):
 
 def test_partial_decode_is_not_flagged_and_processes_everything(vid, monkeypatch):
     """One bad frame among good ones must not trip the give-up path."""
-    cfg, index, path, fid = vid
+    _cfg, _index, path, _fid = vid
     n = {"i": 0}
 
     def flaky(p, ts, out):
@@ -109,7 +109,7 @@ def test_worker_marks_scenes_degraded(vid, monkeypatch):
 def test_audio_still_processed_when_frames_are_undecodable(vid, monkeypatch):
     """The audio stream is demuxed separately — a dead video stream must not
     cost the transcript."""
-    cfg, index, path, fid = vid
+    _cfg, _index, path, _fid = vid
     monkeypatch.setattr(video_ex, "extract_frame", lambda p, ts, out: None)
     monkeypatch.setattr(
         video_ex,

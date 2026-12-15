@@ -48,7 +48,7 @@ def test_failed_items_retry_then_give_up(tmp_env):
 
 
 def test_tier2_priority_and_ordering(tmp_env):
-    cfg, index, root = tmp_env
+    _cfg, index, root = tmp_env
     files = {
         "vid.mp4": ("video", 100.0),
         "old.jpg": ("image", 50.0),

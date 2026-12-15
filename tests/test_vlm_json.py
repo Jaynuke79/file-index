@@ -67,7 +67,7 @@ def test_analyze_retries_once_then_degrades():
 def test_analyze_retry_succeeds():
     client = MagicMock()
     client.generate.side_effect = ["garbage", json.dumps(GOOD)]
-    data, raw, degraded = analyze_image(client, "vlm", Path("/x.jpg"))
+    data, _raw, degraded = analyze_image(client, "vlm", Path("/x.jpg"))
     assert degraded is False
     assert data["description"] == "a cat on a keyboard"
     assert client.generate.call_count == 2
