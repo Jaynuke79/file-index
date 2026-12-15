@@ -160,6 +160,7 @@ class Config:
                 "embed": self.models.embed,
                 "whisper": self.models.whisper,
                 "ollama_url": self.models.ollama_url,
+                "agent_num_ctx": self.models.agent_num_ctx,
             },
             "limits": {
                 "text_size_cap": self.limits.text_size_cap,
@@ -183,6 +184,9 @@ class Config:
                 "video_dedup_distance": self.deep.video_dedup_distance,
                 "neighbor_context": self.deep.neighbor_context,
                 "defer_video_summaries": self.deep.defer_video_summaries,
+                "video_caption_workers": self.deep.video_caption_workers,
+                "transcript_workers": self.deep.transcript_workers,
+                "summary_workers": self.deep.summary_workers,
             },
         }
 
@@ -225,6 +229,7 @@ def load_config(path: Path | None = None) -> Config:
         embed=m.get("embed", cfg.models.embed),
         whisper=m.get("whisper", cfg.models.whisper),
         ollama_url=m.get("ollama_url", cfg.models.ollama_url),
+        agent_num_ctx=int(m.get("agent_num_ctx", cfg.models.agent_num_ctx)),
     )
     li = raw.get("limits", {})
     cfg.limits = LimitsConfig(
@@ -250,6 +255,9 @@ def load_config(path: Path | None = None) -> Config:
         video_dedup_distance=int(d.get("video_dedup_distance", cfg.deep.video_dedup_distance)),
         neighbor_context=int(d.get("neighbor_context", cfg.deep.neighbor_context)),
         defer_video_summaries=bool(d.get("defer_video_summaries", cfg.deep.defer_video_summaries)),
+        video_caption_workers=int(d.get("video_caption_workers", cfg.deep.video_caption_workers)),
+        transcript_workers=int(d.get("transcript_workers", cfg.deep.transcript_workers)),
+        summary_workers=int(d.get("summary_workers", cfg.deep.summary_workers)),
     )
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     return cfg
