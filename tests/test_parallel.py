@@ -4,10 +4,10 @@ and neighbor context for folders of similar clips."""
 import json
 from pathlib import Path
 
+import file_index.queue as queue_mod
 from file_index.config import load_config
 from file_index.extractors import video as video_ex
 from file_index.queue import Tier2Worker
-import file_index.queue as queue_mod
 
 
 class FakeOllama:

@@ -18,7 +18,6 @@ from file_index.control import SettingsError
 from file_index.jobs import JobError, JobRunner
 from file_index.web import make_server
 
-
 # ---------- settings layer ----------
 
 

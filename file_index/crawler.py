@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Config
-from .index import Index, PENDING_DEEP, PENDING_METADATA
+from .index import PENDING_DEEP, PENDING_METADATA, Index
 
 log = logging.getLogger("file_index.crawler")
 
