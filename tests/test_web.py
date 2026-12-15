@@ -463,31 +463,216 @@ def test_host_header_validation_blocks_rebinding(server):
     assert get_with_host(f"localhost:{port}")[0] == 200
 
 
-def test_non_loopback_bind_skips_host_filtering(populated):
-    """Binding beyond loopback is an explicit exposure choice; Host filtering
-    can't enumerate the machine's names, so it is disabled (with a CLI warning)."""
-    import http.client
+# ---------- loopback-only binding ----------
 
+_ACCEPTED_BINDS = [
+    ("localhost", "127.0.0.1", "AF_INET", "127.0.0.1"),
+    ("LOCALHOST", "127.0.0.1", "AF_INET", "127.0.0.1"),
+    ("LocalHost", "127.0.0.1", "AF_INET", "127.0.0.1"),
+    ("127.0.0.1", "127.0.0.1", "AF_INET", "127.0.0.1"),
+    ("127.5.5.5", "127.5.5.5", "AF_INET", "127.5.5.5"),
+    ("127.255.255.254", "127.255.255.254", "AF_INET", "127.255.255.254"),
+    ("::1", "::1", "AF_INET6", "[::1]"),
+    ("[::1]", "::1", "AF_INET6", "[::1]"),
+    ("0:0:0:0:0:0:0:1", "::1", "AF_INET6", "[::1]"),
+    ("0000:0000:0000:0000:0000:0000:0000:0001", "::1", "AF_INET6", "[::1]"),
+]
+
+_REFUSED_BINDS = [
+    "0.0.0.0",
+    "::",
+    "[::]",
+    "192.168.1.10",
+    "10.0.0.1",
+    "192.0.2.1",
+    "126.255.255.255",
+    "128.0.0.1",
+    "::2",
+    "fe80::1",
+    "::ffff:127.0.0.1",
+    "[::ffff:127.0.0.1]",
+    "::1%lo",
+    "[::1%lo]",
+    "::1%1",
+    "::1/128",
+    "127.1",
+    "2130706433",
+    "0x7f000001",
+    "127.0.0.01",
+    "[127.0.0.1]",
+    "[::1",
+    "::1]",
+    "127.0.0.1:8765",
+    "localhost:8765",
+    "localhost.",
+    "example.com",
+    "",
+    " 127.0.0.1",
+    "127.0.0.1 ",
+    "127.0.0.1\n",
+    "localhost\x00",
+    "127.0.0.1\u200b",
+    "\uff11\uff12\uff17.0.0.1",  # fullwidth digits
+    "\uff4cocalhost",  # fullwidth l
+]
+
+
+def test_parse_loopback_bind_table():
+    import socket
+
+    from file_index.web import NonLoopbackBindError, parse_loopback_bind
+
+    for host, bind_host, family, url_host in _ACCEPTED_BINDS:
+        b = parse_loopback_bind(host)
+        assert (b.bind_host, b.family, b.url_host) == (
+            bind_host,
+            getattr(socket, family),
+            url_host,
+        ), host
+    for host in _REFUSED_BINDS:
+        with pytest.raises(NonLoopbackBindError):
+            parse_loopback_bind(host)
+    with pytest.raises(NonLoopbackBindError, match="127.0.0.1"):
+        parse_loopback_bind("::ffff:127.0.0.1")
+    assert issubclass(NonLoopbackBindError, ValueError)
+
+
+def test_make_server_refuses_non_loopback_before_binding(tmp_env, monkeypatch):
+    from file_index import web
+    from file_index.web import NonLoopbackBindError
+
+    cfg, _index, _root = tmp_env
+    calls = []
+
+    class Stub:
+        def __init__(self, *a, **k):
+            calls.append(a)
+
+    monkeypatch.setattr(web, "_QuietServer", Stub)
+    monkeypatch.setattr(web, "_QuietServer6", Stub, raising=False)
+    for host in ("0.0.0.0", "192.0.2.1", "::"):
+        with pytest.raises(NonLoopbackBindError):
+            web.make_server(cfg, host=host, port=0)
+    assert calls == []
+    assert not (cfg.data_dir / "thumbs").exists()
+    assert not (cfg.data_dir / "previews").exists()
+
+
+def test_make_server_rejects_non_loopback_bound_address(tmp_env, monkeypatch):
+    from file_index import web
+    from file_index.web import NonLoopbackBindError
+
+    cfg, _index, _root = tmp_env
+    closed = []
+
+    class Stub:
+        def __init__(self, addr, handler):
+            self.server_address = ("192.0.2.1", addr[1] or 8765)
+            self.RequestHandlerClass = handler
+
+        def server_close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(web, "_QuietServer", Stub)
+    with pytest.raises(NonLoopbackBindError):
+        web.make_server(cfg, host="127.0.0.1", port=0)
+    assert closed == [True]
+
+
+def _can_bind(host: str) -> bool:
+    """Probe with a raw socket, never through make_server, so a skip cannot
+    hide a make_server bug."""
+    import socket
+
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            s.bind((host, 0))
+        return True
+    except OSError:
+        return False
+
+
+needs_ipv6 = pytest.mark.skipif(not _can_bind("::1"), reason="no IPv6 loopback")
+needs_127_5_5_5 = pytest.mark.skipif(
+    not _can_bind("127.5.5.5"), reason="127.5.5.5 is not routed to loopback on this host"
+)
+
+
+@pytest.fixture
+def server6(populated):
     cfg, _ids = populated
-    srv = make_server(cfg, host="0.0.0.0", port=0)
+    srv = make_server(cfg, host="::1", port=0)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
-    try:
-        port = srv.server_address[1]
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        conn.putrequest("GET", "/api/summary", skip_host=True)
-        conn.putheader("Host", "some-lan-name.local")
-        conn.endheaders()
-        assert conn.getresponse().status == 200
-        conn.close()
-    finally:
-        srv.shutdown()
-        srv.server_close()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
 
 
-def test_browse_warns_on_non_loopback_host(tmp_path, monkeypatch):
-    from typer.testing import CliRunner
+def _get_with_host(conn_host, port, host_header, path="/api/status"):
+    import http.client
 
+    conn = http.client.HTTPConnection(conn_host, port, timeout=5)
+    conn.putrequest("GET", path, skip_host=True)
+    conn.putheader("Host", host_header)
+    conn.endheaders()
+    resp = conn.getresponse()
+    status = resp.status
+    resp.read()
+    conn.close()
+    return status
+
+
+@needs_ipv6
+def test_ipv6_loopback_serves(server6):
+    port = server6.server_address[1]
+    assert server6.server_address[0] == "::1"
+    with urllib.request.urlopen(f"http://[::1]:{port}/api/status", timeout=5) as r:
+        assert r.status == 200
+    assert _get_with_host("::1", port, f"[::1]:{port}") == 200
+    assert _get_with_host("::1", port, f"evil.example:{port}") == 403
+
+
+@needs_ipv6
+def test_allowed_hosts_bracket_ipv6(server6):
+    import re
+
+    port = server6.server_address[1]
+    allowed = server6.RequestHandlerClass.allowed_hosts
+    assert f"[::1]:{port}" in allowed
+    assert not [h for h in allowed if re.fullmatch(r"::1:\d+", h)]
+    assert _get_with_host("::1", port, f"::1:{port}") == 403
+
+
+@needs_ipv6
+def test_serve_url_brackets_ipv6(populated, monkeypatch):
+    from http.server import ThreadingHTTPServer
+
+    from file_index import web
+
+    cfg, _ids = populated
+    opened = []
+    done = threading.Event()
+
+    def fake_open(url):
+        opened.append(url)
+        done.set()
+
+    bound = {}
+
+    def fake_serve_forever(self, *a, **k):
+        bound["port"] = self.server_address[1]
+
+    monkeypatch.setattr(web.webbrowser, "open", fake_open)
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", fake_serve_forever)
+    web.serve(cfg, host="::1", port=0, open_browser=True, prewarm=False)
+    assert done.wait(5)
+    assert bound["port"] != 0
+    assert opened == [f"http://[::1]:{bound['port']}/"]
+
+
+def _browse_env(tmp_path, monkeypatch):
     from file_index import cli, web
     from file_index.config import Config
     from file_index.index import Index
@@ -497,14 +682,274 @@ def test_browse_warns_on_non_loopback_host(tmp_path, monkeypatch):
     cfg.data_dir = tmp_path / "state"
     cfg.data_dir.mkdir()
     Index(cfg.db_path).close()  # index exists so browse proceeds
+    loaded = []
+
+    def load():
+        loaded.append(True)
+        return cfg
+
+    monkeypatch.setattr(cli, "load_config", load)
+    served = []
+    monkeypatch.setattr(web, "make_server", lambda *a, **k: k)
+    monkeypatch.setattr(web, "run_server", lambda server, **k: served.append(server))
+    return loaded, served
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "::ffff:127.0.0.1", "[evil]"])
+def test_browse_refuses_non_loopback_host(tmp_path, monkeypatch, host):
+    from typer.testing import CliRunner
+
+    from file_index import cli
+
+    loaded, served = _browse_env(tmp_path, monkeypatch)
+
+    result = CliRunner().invoke(cli.app, ["browse", "--host", host, "--no-open"])
+    assert result.exit_code == 2, result.output
+    assert served == []
+    assert loaded == []  # refused before config or DB are touched
+    assert "token authentication" in result.output
+    assert "ssh -L 8765:127.0.0.1:8765" in result.output
+
+    result = CliRunner().invoke(cli.app, ["browse", "--host", host, "--port", "9000"])
+    assert result.exit_code == 2
+    assert "ssh -L 9000:127.0.0.1:9000" in result.output
+
+
+def test_browse_accepts_loopback_host(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from file_index import cli
+
+    _loaded, served = _browse_env(tmp_path, monkeypatch)
+    for args in ([], ["--host", "localhost"], ["--host", "127.5.5.5"], ["--host", "::1"]):
+        result = CliRunner().invoke(cli.app, ["browse", "--no-open", *args])
+        assert result.exit_code == 0, result.output
+        assert "Refusing" not in result.output
+    assert len(served) == 4
+
+
+# ---------- one request per body ----------
+
+_SMUGGLED = b"GET /api/summary HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n"
+
+
+@pytest.mark.parametrize(
+    "framing",
+    ["content-length", "zero-then-nonzero-content-length", "chunked"],
+)
+def test_get_with_body_closes_connection(server, framing):
+    from rawhttp import assert_closed_after, connect, read_response
+
+    base, _ids = server
+    port = int(base.rsplit(":", 1)[1])
+    smuggled = _SMUGGLED % port
+    if framing == "content-length":
+        extra = b"Content-Length: %d\r\n" % len(smuggled)
+    elif framing == "zero-then-nonzero-content-length":
+        extra = b"Content-Length: 0\r\nContent-Length: %d\r\n" % len(smuggled)
+    else:
+        extra = b"Transfer-Encoding: chunked\r\n"
+    request = (
+        b"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n" % port + extra + b"\r\n" + smuggled
+    )
+    with connect(port) as sock:
+        sock.sendall(request)
+        status, headers, _body, leftover = read_response(sock)
+        assert status == 200
+        assert headers.get("connection") == ["close"]
+        assert_closed_after(sock, leftover)
+
+
+@pytest.mark.parametrize("length_header", [b"", b"Content-Length: 0\r\n"])
+def test_get_without_body_keeps_connection_alive(server, length_header):
+    from rawhttp import connect, read_response
+
+    base, _ids = server
+    port = int(base.rsplit(":", 1)[1])
+    one = b"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n" % port + length_header + b"\r\n"
+    with connect(port) as sock:
+        sock.sendall(one)
+        status, headers, _body, leftover = read_response(sock)
+        assert status == 200
+        assert "connection" not in headers
+        sock.sendall(one)
+        status, _headers, _body, _leftover = read_response(sock, leftover)
+        assert status == 200
+
+
+def test_unconfigured_handler_refuses(populated):
+    from file_index.web import Handler, Store, _QuietServer
+
+    cfg, _ids = populated
+    handler = type("Bare", (Handler,), {"store": Store(cfg.db_path), "config": cfg})
+    srv = _QuietServer(("127.0.0.1", 0), handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        port = srv.server_address[1]
+        assert _get_with_host("127.0.0.1", port, f"127.0.0.1:{port}") == 403
+        assert _get_with_host("127.0.0.1", port, f"localhost:{port}", path="/") == 403
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@needs_127_5_5_5
+def test_other_loopback_ipv4_binds_and_serves(populated):
+    cfg, _ids = populated
+    srv = make_server(cfg, host="127.5.5.5", port=0)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        port = srv.server_address[1]
+        assert srv.server_address[0] == "127.5.5.5"
+        assert _get_with_host("127.5.5.5", port, f"127.5.5.5:{port}") == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_localhost_binds_ipv4_literal(populated):
+    cfg, _ids = populated
+    srv = make_server(cfg, host="localhost", port=0)
+    try:
+        assert srv.server_address[0] == "127.0.0.1"
+    finally:
+        srv.server_close()
+
+
+@pytest.mark.parametrize("order", ["allowed-first", "foreign-first", "allowed-twice"])
+def test_duplicate_host_header_is_refused(server, order):
+    from rawhttp import connect, read_response
+
+    base, _ids = server
+    port = int(base.rsplit(":", 1)[1])
+    allowed = b"Host: 127.0.0.1:%d\r\n" % port
+    foreign = b"Host: evil.example\r\n"
+    hosts = {
+        "allowed-first": allowed + foreign,
+        "foreign-first": foreign + allowed,
+        "allowed-twice": allowed + allowed,
+    }[order]
+    with connect(port) as sock:
+        sock.sendall(b"GET /api/status HTTP/1.1\r\n" + hosts + b"\r\n")
+        status, _headers, body, _leftover = read_response(sock)
+    assert status == 403
+    assert b"queue" not in body
+
+
+# ---------- serve lifecycle and the browse command ----------
+
+
+def test_serve_cleans_up_when_announce_fails(populated, monkeypatch):
+    from file_index import web
+    from file_index.jobs import JobRunner
+
+    cfg, _ids = populated
+    made = []
+    real_make_server = web.make_server
+
+    def make_server(*a, **k):
+        made.append(real_make_server(*a, **k))
+        return made[-1]
+
+    shutdowns = []
+    monkeypatch.setattr(web, "make_server", make_server)
+    monkeypatch.setattr(JobRunner, "shutdown", lambda self: shutdowns.append(self))
+
+    def announce(url):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    with pytest.raises(BrokenPipeError):
+        web.serve(
+            cfg, host="127.0.0.1", port=0, open_browser=False, prewarm=False, announce=announce
+        )
+    [srv] = made
+    assert srv.socket.fileno() == -1
+    assert shutdowns == [srv.job_runner]
+    assert srv.prewarm_stop.is_set()
+
+
+def _browse_real_env(tmp_path, monkeypatch):
+    from file_index import cli
+    from file_index.config import Config
+    from file_index.index import Index
+
+    cfg = Config()
+    cfg.roots = [tmp_path]
+    cfg.data_dir = tmp_path / "state"
+    cfg.data_dir.mkdir()
+    cfg.config_path = tmp_path / "config.yaml"
+    Index(cfg.db_path).close()
     monkeypatch.setattr(cli, "load_config", lambda: cfg)
-    served = {}
-    monkeypatch.setattr(web, "serve", lambda *a, **k: served.setdefault("called", True))
+    return cfg
 
-    result = CliRunner().invoke(cli.app, ["browse", "--host", "0.0.0.0", "--no-open"])
-    assert result.exit_code == 0
-    assert "WARNING" in result.output and "unauthenticated" in result.output
-    assert served.get("called")
 
-    result = CliRunner().invoke(cli.app, ["browse", "--no-open"])  # loopback: quiet
-    assert "WARNING" not in result.output
+def test_browse_port_in_use_reports_could_not_start(tmp_path, monkeypatch):
+    import socket
+
+    from typer.testing import CliRunner
+
+    from file_index import cli
+
+    _browse_real_env(tmp_path, monkeypatch)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        result = CliRunner().invoke(
+            cli.app, ["browse", "--no-open", "--no-prewarm", "--port", str(port)]
+        )
+    output = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert f"could not start browse on '127.0.0.1' port {port}" in output
+    assert "Address already in use" in output
+
+
+def test_browse_error_after_bind_is_not_could_not_start(tmp_path, monkeypatch):
+    from http.server import ThreadingHTTPServer
+
+    from typer.testing import CliRunner
+
+    from file_index import cli
+    from file_index.jobs import JobRunner
+
+    _browse_real_env(tmp_path, monkeypatch)
+    shutdowns = []
+
+    def serve_forever(self, *a, **k):
+        raise OSError(5, "simulated failure while serving")
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", serve_forever)
+    monkeypatch.setattr(JobRunner, "shutdown", lambda self: shutdowns.append(self))
+    result = CliRunner().invoke(cli.app, ["browse", "--no-open", "--no-prewarm", "--port", "0"])
+    assert "could not start" not in result.output
+    assert isinstance(result.exception, OSError), result.output
+    assert "simulated failure while serving" in str(result.exception)
+    assert len(shutdowns) == 1
+
+
+@pytest.mark.parametrize(
+    ("host", "url_host"),
+    [("127.0.0.1", "127.0.0.1"), pytest.param("::1", "[::1]", marks=needs_ipv6)],
+)
+def test_browse_prints_banner_with_bound_url(tmp_path, monkeypatch, host, url_host):
+    from http.server import ThreadingHTTPServer
+
+    from typer.testing import CliRunner
+
+    from file_index import cli
+
+    _browse_real_env(tmp_path, monkeypatch)
+    bound = {}
+
+    def serve_forever(self, *a, **k):
+        bound["port"] = self.server_address[1]
+
+    monkeypatch.setattr(ThreadingHTTPServer, "serve_forever", serve_forever)
+    result = CliRunner().invoke(
+        cli.app, ["browse", "--host", host, "--no-open", "--no-prewarm", "--port", "0"]
+    )
+    assert result.exit_code == 0, result.output
+    assert bound["port"] != 0
+    assert f"browse UI at http://{url_host}:{bound['port']}/ (ctrl-c to stop)" in result.output
