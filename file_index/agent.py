@@ -170,9 +170,14 @@ class AgentTools:
         if not row:
             return "not in index"
         info = {
-            "path": row["path"], "size": row["size"], "mtime": row["mtime"],
-            "mime": row["mime"], "kind": row["kind"], "hash": row["hash"],
-            "tier1_status": row["tier1_status"], "tier2_status": row["tier2_status"],
+            "path": row["path"],
+            "size": row["size"],
+            "mtime": row["mtime"],
+            "mime": row["mime"],
+            "kind": row["kind"],
+            "hash": row["hash"],
+            "tier1_status": row["tier1_status"],
+            "tier2_status": row["tier2_status"],
         }
         stages = [c["stage"] for c in self.index.get_content(row["id"])]
         info["extracted_stages"] = stages
@@ -185,7 +190,6 @@ indexed content. Cite file paths in your answers. If a search returns nothing us
 try rephrased queries before giving up. Be concise and concrete."""
 
 
-
 def ask(config: Config, index: Index, question: str, on_tool=None) -> str:
     client = OllamaClient(config.models.ollama_url)
     client.require()
@@ -195,8 +199,12 @@ def ask(config: Config, index: Index, question: str, on_tool=None) -> str:
         {"role": "user", "content": question},
     ]
     for _ in range(MAX_AGENT_TURNS):
-        msg = client.chat(config.models.agent, messages, tools=TOOLS,
-                          options={"num_ctx": config.models.agent_num_ctx})
+        msg = client.chat(
+            config.models.agent,
+            messages,
+            tools=TOOLS,
+            options={"num_ctx": config.models.agent_num_ctx},
+        )
         messages.append(msg)
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -218,6 +226,7 @@ def ask(config: Config, index: Index, question: str, on_tool=None) -> str:
 
 
 # ---------------- organize ----------------
+
 
 @dataclass
 class PlanAction:
@@ -280,6 +289,7 @@ def propose_organization(config: Config, index: Index, directory: Path) -> Organ
         f"Directory to organize: {directory}\n\nListing:\n{listing}\n\n"
         f"Indexed content hints:\n" + "\n".join(hints[:200])
     )
+
     def _gen(**extra):
         return client.generate(
             config.models.agent,

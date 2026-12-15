@@ -26,14 +26,59 @@ except ImportError:
 
 # extensions → kind routing
 TEXT_EXTS = {
-    ".txt", ".md", ".rst", ".log", ".csv", ".tsv", ".json", ".yaml", ".yml",
-    ".toml", ".ini", ".cfg", ".conf", ".xml", ".html", ".htm", ".css",
+    ".txt",
+    ".md",
+    ".rst",
+    ".log",
+    ".csv",
+    ".tsv",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".xml",
+    ".html",
+    ".htm",
+    ".css",
 }
 CODE_EXTS = {
-    ".py", ".js", ".ts", ".tsx", ".jsx", ".java", ".c", ".h", ".cpp", ".hpp",
-    ".rs", ".go", ".rb", ".sh", ".bash", ".zsh", ".pl", ".lua", ".sql", ".php",
-    ".kt", ".swift", ".scala", ".r", ".jl", ".m", ".ps1", ".bat", ".gradle",
-    ".dockerfile", ".mk", ".cmake", ".vue", ".svelte",
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".java",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".rs",
+    ".go",
+    ".rb",
+    ".sh",
+    ".bash",
+    ".zsh",
+    ".pl",
+    ".lua",
+    ".sql",
+    ".php",
+    ".kt",
+    ".swift",
+    ".scala",
+    ".r",
+    ".jl",
+    ".m",
+    ".ps1",
+    ".bat",
+    ".gradle",
+    ".dockerfile",
+    ".mk",
+    ".cmake",
+    ".vue",
+    ".svelte",
 }
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".tif", ".heic"}
 AUDIO_EXTS = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus", ".aac", ".wma"}
@@ -110,8 +155,9 @@ def apply_exclude(config: Config, index: Index, pattern: str) -> tuple[str, int,
     if pattern not in config.excludes:
         config.excludes.append(pattern)
         config.save()
-    index.audit("exclude", None, None,
-                f"pattern={pattern} removed={removed} pending_skipped={pending}")
+    index.audit(
+        "exclude", None, None, f"pattern={pattern} removed={removed} pending_skipped={pending}"
+    )
     index.commit()
     return pattern, removed, pending
 
@@ -144,8 +190,9 @@ class Crawler:
             for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
                 d = Path(dirpath)
                 dirnames[:] = [
-                    n for n in dirnames if not self._excluded(d / n / "_")
-                    and not self._excluded(d / n)
+                    n
+                    for n in dirnames
+                    if not self._excluded(d / n / "_") and not self._excluded(d / n)
                 ]
                 for name in filenames:
                     p = d / name
@@ -232,8 +279,7 @@ class Crawler:
         for row in self.index.db.execute("SELECT id, path FROM files WHERE deleted=0"):
             if row["path"] not in seen_paths:
                 in_roots = any(
-                    row["path"].startswith(str(r.resolve()) + os.sep)
-                    for r in self.config.roots
+                    row["path"].startswith(str(r.resolve()) + os.sep) for r in self.config.roots
                 )
                 if in_roots and not Path(row["path"]).exists():
                     self.index.mark_deleted(row["id"])

@@ -56,9 +56,7 @@ def chunk_segments(
             continue
         n = len(t.split())
         if cur_words and cur_words + n > words_per_chunk:
-            chunks.append(
-                {"text": " ".join(cur_texts), "ts_start": cur_start, "ts_end": cur_end}
-            )
+            chunks.append({"text": " ".join(cur_texts), "ts_start": cur_start, "ts_end": cur_end})
             cur_texts, cur_words, cur_start = [], 0, None
         cur_texts.append(t)
         cur_words += n
@@ -66,9 +64,7 @@ def chunk_segments(
             cur_start = seg.get("start")
         cur_end = seg.get("end")
     if cur_texts:
-        chunks.append(
-            {"text": " ".join(cur_texts), "ts_start": cur_start, "ts_end": cur_end}
-        )
+        chunks.append({"text": " ".join(cur_texts), "ts_start": cur_start, "ts_end": cur_end})
     return chunks
 
 

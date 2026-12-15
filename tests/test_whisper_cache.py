@@ -76,9 +76,7 @@ def test_cuda_failure_falls_back_to_cpu_and_is_cached(monkeypatch):
                 raise RuntimeError("no CUDA")
             self.key = (name, device, compute_type)
 
-    monkeypatch.setitem(
-        sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=Flaky)
-    )
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.SimpleNamespace(WhisperModel=Flaky))
     monkeypatch.setattr(audio, "_models", {})
 
     m1 = audio._get_model("large-v3", "cuda", "float16")

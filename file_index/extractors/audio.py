@@ -32,13 +32,15 @@ def _get_model(name: str, device: str, compute_type: str, num_workers: int = 1):
 
             log.info("loading faster-whisper %s on %s (%s)", name, device, compute_type)
             try:
-                model = WhisperModel(name, device=device, compute_type=compute_type,
-                                     num_workers=num_workers)
+                model = WhisperModel(
+                    name, device=device, compute_type=compute_type, num_workers=num_workers
+                )
             except Exception as e:  # noqa: BLE001 — fall back to CPU if CUDA is broken
                 if device != "cpu":
                     log.warning("whisper on %s failed (%s); falling back to cpu int8", device, e)
-                    model = WhisperModel(name, device="cpu", compute_type="int8",
-                                         num_workers=num_workers)
+                    model = WhisperModel(
+                        name, device="cpu", compute_type="int8", num_workers=num_workers
+                    )
                 else:
                     raise
             # A fallback is cached under the requested key on purpose: repeated
@@ -79,4 +81,3 @@ def format_transcript(segments: list[dict]) -> str:
     for s in segments:
         lines.append(f"[{format_ts(s['start'])} - {format_ts(s['end'])}] {s['text']}")
     return "\n".join(lines)
-

@@ -16,7 +16,8 @@ def test_detect_scenes_uses_scenedetect_result_without_deprecation(tmp_path, mon
     ]
     monkeypatch.setattr(scenedetect, "detect", lambda *a, **k: scenes)
     monkeypatch.setattr(
-        video_ex, "probe_duration",
+        video_ex,
+        "probe_duration",
         lambda p: pytest.fail("fixed-interval fallback must not run"),
     )
     with warnings.catch_warnings():
@@ -27,7 +28,9 @@ def test_detect_scenes_uses_scenedetect_result_without_deprecation(tmp_path, mon
 
 def test_office_caption_shown_and_not_counted_as_real_caption(tmp_env):
     cfg, index, root = tmp_env
-    fid = index.upsert_file(str(root / "report.docx"), "h1", 5, 100.0, "application/msword", "office")
+    fid = index.upsert_file(
+        str(root / "report.docx"), "h1", 5, 100.0, "application/msword", "office"
+    )
     index.store_content(fid, "office", "office-1.0", "quarterly budget notes")
     fid_img = index.upsert_file(str(root / "a.png"), "h2", 5, 50.0, "image/png", "image")
     index.store_content(fid_img, "vlm_image", "image-1.2", "a red door")

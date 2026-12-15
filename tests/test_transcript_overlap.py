@@ -38,7 +38,8 @@ def fake_process_video(path, client, **kwargs):
     assert kwargs.get("summarize") is False
     return {
         "scenes": [{"start": 0.0, "end": 5.0, "captions": [f"scene of {path.name}"]}],
-        "transcript": None, "summary": "",
+        "transcript": None,
+        "summary": "",
         "captions_text": f"scene of {path.name}",
         "transcript_text": "(no speech / no audio track)",
     }
@@ -53,9 +54,11 @@ def test_transcription_runs_in_background_and_stores(tmp_env, monkeypatch):
 
     def fake_transcribe(path, model, device, compute, num_workers=1):
         devices.append(device)
-        return {"language": "en", "duration": 5.0,
-                "segments": [{"start": 0.0, "end": 2.0,
-                              "text": f"speech in {Path(path).name}"}]}
+        return {
+            "language": "en",
+            "duration": 5.0,
+            "segments": [{"start": 0.0, "end": 2.0, "text": f"speech in {Path(path).name}"}],
+        }
 
     monkeypatch.setattr(video_ex, "transcribe_video", fake_transcribe)
 
@@ -82,18 +85,23 @@ def test_resume_from_pending_transcript(tmp_env, monkeypatch):
     index.db.execute("UPDATE queue SET status='pending_transcript' WHERE file_id=?", (fid,))
     index.commit()
     monkeypatch.setattr(
-        video_ex, "transcribe_video",
-        lambda *a, **k: {"language": "en", "duration": 3.0,
-                         "segments": [{"start": 0.0, "end": 1.0, "text": "ahoy"}]},
+        video_ex,
+        "transcribe_video",
+        lambda *a, **k: {
+            "language": "en",
+            "duration": 3.0,
+            "segments": [{"start": 0.0, "end": 1.0, "text": "ahoy"}],
+        },
     )
 
     worker = Tier2Worker(cfg, index, client=FakeOllama())
     worker.run()
     assert "ahoy" in index.get_content(fid, "video_transcript")[0]["body"]
     assert index.get_content(fid, "video_summary")
-    assert index.db.execute(
-        "SELECT status FROM queue WHERE file_id=?", (fid,)
-    ).fetchone()["status"] == "done"
+    assert (
+        index.db.execute("SELECT status FROM queue WHERE file_id=?", (fid,)).fetchone()["status"]
+        == "done"
+    )
 
 
 def test_whisper_failure_is_not_fatal(tmp_env, monkeypatch):
@@ -103,7 +111,8 @@ def test_whisper_failure_is_not_fatal(tmp_env, monkeypatch):
     index.db.execute("UPDATE queue SET status='pending_transcript' WHERE file_id=?", (fid,))
     index.commit()
     monkeypatch.setattr(
-        video_ex, "transcribe_video",
+        video_ex,
+        "transcribe_video",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("whisper exploded")),
     )
 
@@ -145,9 +154,15 @@ def test_dedup_skips_near_duplicate_frames(tmp_path, monkeypatch):
     monkeypatch.setattr(video_ex, "extract_frame", fake_extract_frame)
     client = FakeOllama()
     result = video_ex.process_video(
-        tmp_path / "c.mp4", client, vision_model="vlm", agent_model="agent",
-        frames_per_scene=1, scenes=[(0.0, 5.0), (5.0, 10.0), (10.0, 15.0)],
-        transcribe=False, summarize=False, dedup_frames=True,
+        tmp_path / "c.mp4",
+        client,
+        vision_model="vlm",
+        agent_model="agent",
+        frames_per_scene=1,
+        scenes=[(0.0, 5.0), (5.0, 10.0), (10.0, 15.0)],
+        transcribe=False,
+        summarize=False,
+        dedup_frames=True,
     )
     vlm_calls = [c for c in client.calls if c["model"] == "vlm"]
     assert len(vlm_calls) == 2  # second duplicate frame skipped
@@ -171,6 +186,7 @@ def test_keep_alive_sent_when_set(monkeypatch):
         return FakeResp()
 
     import file_index.ollama_client as oc
+
     monkeypatch.setattr(oc.requests, "post", fake_post)
     client = OllamaClient()
     client.generate("m", "hi")

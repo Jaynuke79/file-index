@@ -32,8 +32,13 @@ FAILED = "failed"
 
 # Stages produced by tier-2 processing (safe to copy between identical files).
 TIER2_STAGES = {
-    "vlm_image", "pdf_scan_vlm", "whisper", "audio_summary",
-    "video_scenes", "video_transcript", "video_summary",
+    "vlm_image",
+    "pdf_scan_vlm",
+    "whisper",
+    "audio_summary",
+    "video_scenes",
+    "video_transcript",
+    "video_summary",
 }
 
 SCHEMA = """
@@ -218,12 +223,8 @@ class Index:
             (new_path, mtime, time.time(), file_id),
         )
         # keep FTS paths in sync
-        for row in self.db.execute(
-            "SELECT id, stage FROM content WHERE file_id=?", (file_id,)
-        ):
-            self.db.execute(
-                "UPDATE content_fts SET path=? WHERE rowid=?", (new_path, row["id"])
-            )
+        for row in self.db.execute("SELECT id, stage FROM content WHERE file_id=?", (file_id,)):
+            self.db.execute("UPDATE content_fts SET path=? WHERE rowid=?", (new_path, row["id"]))
 
     def mark_deleted(self, file_id: int) -> None:
         self.db.execute(
@@ -253,9 +254,7 @@ class Index:
         Versioned by (stage, extractor_version): re-running a stage with a newer
         extractor replaces only that stage's rows, FTS entries, and chunks.
         """
-        path_row = self.db.execute(
-            "SELECT path FROM files WHERE id=?", (file_id,)
-        ).fetchone()
+        path_row = self.db.execute("SELECT path FROM files WHERE id=?", (file_id,)).fetchone()
         path = path_row["path"] if path_row else ""
         old = self.db.execute(
             "SELECT id FROM content WHERE file_id=? AND stage=?", (file_id, stage)
@@ -286,9 +285,7 @@ class Index:
     def _delete_content_row(self, content_id: int) -> None:
         self.db.execute("DELETE FROM content_fts WHERE rowid=?", (content_id,))
         if self._vec_table:
-            for c in self.db.execute(
-                "SELECT id FROM chunks WHERE content_id=?", (content_id,)
-            ):
+            for c in self.db.execute("SELECT id FROM chunks WHERE content_id=?", (content_id,)):
                 self.db.execute("DELETE FROM chunk_vec WHERE rowid=?", (c["id"],))
         self.db.execute("DELETE FROM chunks WHERE content_id=?", (content_id,))
         self.db.execute("DELETE FROM content WHERE id=?", (content_id,))
@@ -305,8 +302,12 @@ class Index:
                 continue
             meta = json.loads(row["meta"]) if row["meta"] else None
             cid = self.store_content(
-                dst_file_id, row["stage"], row["extractor_version"], row["body"],
-                meta=meta, degraded=bool(row["degraded"]),
+                dst_file_id,
+                row["stage"],
+                row["extractor_version"],
+                row["body"],
+                meta=meta,
+                degraded=bool(row["degraded"]),
             )
             chunks = [
                 {
@@ -337,21 +338,17 @@ class Index:
         """
         where = "deleted=1" + (" AND updated_at < ?" if older_than else "")
         params: tuple = (older_than,) if older_than else ()
-        file_ids = [
-            r["id"] for r in self.db.execute(f"SELECT id FROM files WHERE {where}", params)
-        ]
+        file_ids = [r["id"] for r in self.db.execute(f"SELECT id FROM files WHERE {where}", params)]
         if not file_ids:
             return {"files": 0, "content": 0, "chunks": 0}
         marks = ",".join("?" * len(file_ids))
         content_ids = [
-            r["id"] for r in self.db.execute(
-                f"SELECT id FROM content WHERE file_id IN ({marks})", file_ids
-            )
+            r["id"]
+            for r in self.db.execute(f"SELECT id FROM content WHERE file_id IN ({marks})", file_ids)
         ]
         chunk_ids = [
-            r["id"] for r in self.db.execute(
-                f"SELECT id FROM chunks WHERE file_id IN ({marks})", file_ids
-            )
+            r["id"]
+            for r in self.db.execute(f"SELECT id FROM chunks WHERE file_id IN ({marks})", file_ids)
         ]
         # FTS and vec are shadow tables, not foreign keys: the files cascade
         # will not touch them, so clear them explicitly first.
@@ -384,9 +381,7 @@ class Index:
             return self.db.execute(
                 "SELECT * FROM content WHERE file_id=? AND stage=?", (file_id, stage)
             ).fetchall()
-        return self.db.execute(
-            "SELECT * FROM content WHERE file_id=?", (file_id,)
-        ).fetchall()
+        return self.db.execute("SELECT * FROM content WHERE file_id=?", (file_id,)).fetchall()
 
     # ---------- chunks / vectors ----------
 
@@ -457,9 +452,7 @@ class Index:
             status = PENDING_METADATA if tier == 1 else PENDING_DEEP
         order = []
         if kind_priority:
-            cases = " ".join(
-                f"WHEN '{k}' THEN {i}" for i, k in enumerate(kind_priority)
-            )
+            cases = " ".join(f"WHEN '{k}' THEN {i}" for i, k in enumerate(kind_priority))
             order.append(f"CASE q.kind {cases} ELSE 99 END")
         order.append("q.mtime " + ("DESC" if newest_first else "ASC"))
         return self.db.execute(
@@ -483,7 +476,10 @@ class Index:
         )
 
     def mark_failed(
-        self, queue_id: int, error: str, max_retries: int = 3,
+        self,
+        queue_id: int,
+        error: str,
+        max_retries: int = 3,
         retry_status: str | None = None,
     ) -> None:
         """`retry_status` overrides the status a retryable failure returns to
@@ -491,9 +487,7 @@ class Index:
         full re-run of the captions)."""
         row = self.db.execute("SELECT retries, tier FROM queue WHERE id=?", (queue_id,)).fetchone()
         retries = (row["retries"] if row else 0) + 1
-        pending = retry_status or (
-            PENDING_METADATA if (row and row["tier"] == 1) else PENDING_DEEP
-        )
+        pending = retry_status or (PENDING_METADATA if (row and row["tier"] == 1) else PENDING_DEEP)
         status = FAILED if retries >= max_retries else pending
         self.db.execute(
             "UPDATE queue SET status=?, error=?, retries=?, updated_at=? WHERE id=?",
@@ -623,7 +617,6 @@ class Index:
     def close(self) -> None:
         self.db.commit()
         self.db.close()
-
 
 
 def merge_hits(

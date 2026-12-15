@@ -99,14 +99,34 @@ def _load_with_num_ctx(tmp_path, value):
 
 @pytest.mark.parametrize(
     "value",
-    [True, False, 0, -1, 511, 1_048_577, 10**12, 4096.5, 4096.0, "4096.5", "abc", "", "-5", "0x1000", None, [4096], {"a": 1}],
+    [
+        True,
+        False,
+        0,
+        -1,
+        511,
+        1_048_577,
+        10**12,
+        4096.5,
+        4096.0,
+        "4096.5",
+        "abc",
+        "",
+        "-5",
+        "0x1000",
+        None,
+        [4096],
+        {"a": 1},
+    ],
 )
 def test_agent_num_ctx_rejects_invalid_values(tmp_path, value):
     with pytest.raises(ConfigError, match="models.agent_num_ctx.*512.*1048576"):
         _load_with_num_ctx(tmp_path, value)
 
 
-@pytest.mark.parametrize("value,expected", [(512, 512), (1_048_576, 1_048_576), ("8192", 8192), (65536, 65536)])
+@pytest.mark.parametrize(
+    "value,expected", [(512, 512), (1_048_576, 1_048_576), ("8192", 8192), (65536, 65536)]
+)
 def test_agent_num_ctx_accepts_values_in_range(tmp_path, value, expected):
     assert _load_with_num_ctx(tmp_path, value).models.agent_num_ctx == expected
 

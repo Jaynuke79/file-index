@@ -223,9 +223,7 @@ def _parse_agent_num_ctx(value: object) -> int:
 def load_config(path: Path | None = None) -> Config:
     path = path or DEFAULT_CONFIG_PATH
     if not path.exists():
-        raise ConfigError(
-            f"No config found at {path}. Run `file-index init` first."
-        )
+        raise ConfigError(f"No config found at {path}. Run `file-index init` first.")
     with open(path) as f:
         raw = yaml.safe_load(f) or {}
 
@@ -262,8 +260,12 @@ def load_config(path: Path | None = None) -> Config:
     cfg.deep = DeepConfig(
         priority=d.get("priority", cfg.deep.priority),
         newest_first=bool(d.get("newest_first", cfg.deep.newest_first)),
-        video_frames_per_scene=int(d.get("video_frames_per_scene", cfg.deep.video_frames_per_scene)),
-        video_fallback_interval_s=float(d.get("video_fallback_interval_s", cfg.deep.video_fallback_interval_s)),
+        video_frames_per_scene=int(
+            d.get("video_frames_per_scene", cfg.deep.video_frames_per_scene)
+        ),
+        video_fallback_interval_s=float(
+            d.get("video_fallback_interval_s", cfg.deep.video_fallback_interval_s)
+        ),
         whisper_device=d.get("whisper_device", cfg.deep.whisper_device),
         whisper_compute_type=d.get("whisper_compute_type", cfg.deep.whisper_compute_type),
         prefetch_files=int(d.get("prefetch_files", cfg.deep.prefetch_files)),

@@ -22,16 +22,26 @@ def test_duplicate_video_reuses_results(tmp_env):
 
     # src was fully processed: content + timestamped chunks with embeddings
     cid = index.store_content(
-        src_id, "video_scenes", "video-1.0", "[00:00 - 00:10] a red car drives by",
+        src_id,
+        "video_scenes",
+        "video-1.0",
+        "[00:00 - 00:10] a red car drives by",
         meta={"scenes": [{"start": 0, "end": 10}]},
     )
-    index.store_chunks(src_id, cid, "video_scenes", [
-        {"text": "a red car drives by", "ts_start": 0.0, "ts_end": 10.0,
-         "embedding": [0.1, 0.2, 0.3]},
-    ])
-    q = index.db.execute(
-        "SELECT id FROM queue WHERE file_id=? AND tier=2", (src_id,)
-    ).fetchone()
+    index.store_chunks(
+        src_id,
+        cid,
+        "video_scenes",
+        [
+            {
+                "text": "a red car drives by",
+                "ts_start": 0.0,
+                "ts_end": 10.0,
+                "embedding": [0.1, 0.2, 0.3],
+            },
+        ],
+    )
+    q = index.db.execute("SELECT id FROM queue WHERE file_id=? AND tier=2", (src_id,)).fetchone()
     index.mark_done(q["id"])
     index.commit()
 
@@ -44,9 +54,7 @@ def test_duplicate_video_reuses_results(tmp_env):
     client.generate.assert_not_called()
     rows = index.get_content(dup_id, "video_scenes")
     assert rows and "red car" in rows[0]["body"]
-    ch = index.db.execute(
-        "SELECT * FROM chunks WHERE file_id=?", (dup_id,)
-    ).fetchone()
+    ch = index.db.execute("SELECT * FROM chunks WHERE file_id=?", (dup_id,)).fetchone()
     assert ch["ts_start"] == 0.0 and ch["embedding"] is not None
     # FTS entry points at the duplicate's own path
     hits = index.fts_search("red car")

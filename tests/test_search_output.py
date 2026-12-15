@@ -12,9 +12,7 @@ from file_index.index import SearchHit
 @pytest.fixture
 def run_search(tmp_env, monkeypatch):
     cfg, index, root = tmp_env
-    plain = Console(
-        file=io.StringIO(), width=200, force_terminal=False, highlight=False
-    )
+    plain = Console(file=io.StringIO(), width=200, force_terminal=False, highlight=False)
     monkeypatch.setattr(cli, "_load", lambda: (cfg, index))
     monkeypatch.setattr(cli, "console", plain)
     monkeypatch.setattr("file_index.search.Embedder", _OfflineEmbedder)

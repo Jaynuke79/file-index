@@ -113,9 +113,7 @@ class JobRunner:
         if name not in RUNNABLE:
             raise JobError(f"unknown job {name!r}")
         if EXCLUSIVE and (busy := self.active()):
-            raise JobError(
-                f"{busy.name} is already running — stop it before starting another"
-            )
+            raise JobError(f"{busy.name} is already running — stop it before starting another")
         argv = _cli_argv([*RUNNABLE[name], *(extra or [])])
         with self._lock:
             job = Job(id=self._next_id, name=name, argv=argv, started_at=time.time())

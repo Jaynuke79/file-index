@@ -27,9 +27,7 @@ log = logging.getLogger("file_index.queue")
 TRANSCRIPT_STAGE = {"audio": "whisper", "video": "video_transcript"}
 SUMMARY_STAGE = {"audio": "audio_summary", "video": "video_summary"}
 
-AUDIO_SUMMARY_PROMPT = (
-    "Summarize this audio transcript in a short paragraph. /no_think\n\n"
-)
+AUDIO_SUMMARY_PROMPT = "Summarize this audio transcript in a short paragraph. /no_think\n\n"
 
 
 def _item_kind(item) -> str:
@@ -73,14 +71,16 @@ class Tier1Worker:
                 self.index.set_tier_status(item["file_id"], 1, "done")
                 done += 1
             except FileNotFoundError:
-                self.index.mark_failed(item["id"], "file disappeared during processing",
-                                       self.config.limits.max_retries)
+                self.index.mark_failed(
+                    item["id"], "file disappeared during processing", self.config.limits.max_retries
+                )
                 self.index.mark_deleted(item["file_id"])
                 failed += 1
             except Exception as e:  # noqa: BLE001 — never let one file kill the run
                 log.exception("tier1 failed on %s", path)
-                self.index.mark_failed(item["id"], f"{type(e).__name__}: {e}",
-                                       self.config.limits.max_retries)
+                self.index.mark_failed(
+                    item["id"], f"{type(e).__name__}: {e}", self.config.limits.max_retries
+                )
                 row = self.index.db.execute(
                     "SELECT status FROM queue WHERE id=?", (item["id"],)
                 ).fetchone()
@@ -102,7 +102,10 @@ class Tier1Worker:
         elif kind == "pdf":
             body, scanned_pages = pdf_ex.extract(path, cap)
             cid = self.index.store_content(
-                file_id, "pdf_text", pdf_ex.VERSION, body,
+                file_id,
+                "pdf_text",
+                pdf_ex.VERSION,
+                body,
                 meta={"scanned_pages": scanned_pages},
             )
             if body:
@@ -117,7 +120,9 @@ class Tier1Worker:
         elif kind == "image":
             exif = image_ex.extract_exif(path)
             exif_text = " ".join(f"{k}:{v}" for k, v in exif.items() if k != "gps")
-            self.index.store_content(file_id, "exif", image_ex.VERSION, exif_text or None, meta=exif)
+            self.index.store_content(
+                file_id, "exif", image_ex.VERSION, exif_text or None, meta=exif
+            )
         # audio/video/other: nothing cheap to do in tier 1 beyond stat metadata
 
     def _store_text_chunks(self, file_id: int, content_id: int, stage: str, body: str) -> None:
@@ -194,8 +199,9 @@ class Tier2Worker:
         ).fetchone()
         return row["n"]
 
-    def _report_progress(self, progress_cb, path: Path, total_units: int,
-                         start_time: float) -> None:
+    def _report_progress(
+        self, progress_cb, path: Path, total_units: int, start_time: float
+    ) -> None:
         """done/remaining in pipeline units, so done + remaining stays at the
         run's starting total (it can only shrink, e.g. when a dedup hit or a
         video with no audio track skips stages)."""
@@ -248,8 +254,9 @@ class Tier2Worker:
                         continue
                     break
                 if executor:
-                    self._top_up_prefetch(executor, prefetched, priority,
-                                          current_id=item["id"], depth=prefetch_n)
+                    self._top_up_prefetch(
+                        executor, prefetched, priority, current_id=item["id"], depth=prefetch_n
+                    )
                 prep = self._take_prep(prefetched, item["id"])
                 path = Path(item["path"])
                 self._report_progress(progress_cb, path, total_units, start_time)
@@ -264,14 +271,18 @@ class Tier2Worker:
                         self.index.set_tier_status(item["file_id"], 2, "done")
                         done += 1
                 except FileNotFoundError:
-                    self.index.mark_failed(item["id"], "file disappeared during processing",
-                                           self.config.limits.max_retries)
+                    self.index.mark_failed(
+                        item["id"],
+                        "file disappeared during processing",
+                        self.config.limits.max_retries,
+                    )
                     self.index.mark_deleted(item["file_id"])
                     failed += 1
                 except Exception as e:  # noqa: BLE001
                     log.exception("tier2 failed on %s", path)
-                    self.index.mark_failed(item["id"], f"{type(e).__name__}: {e}",
-                                           self.config.limits.max_retries)
+                    self.index.mark_failed(
+                        item["id"], f"{type(e).__name__}: {e}", self.config.limits.max_retries
+                    )
                     row = self.index.db.execute(
                         "SELECT status FROM queue WHERE id=?", (item["id"],)
                     ).fetchone()
@@ -301,8 +312,7 @@ class Tier2Worker:
                     self._drain_transcripts(in_flight, wait=True)
         # All vision work is done — summarize every deferred video with the
         # agent model loaded once, instead of swapping models per video.
-        s_done, s_failed = self._summary_sweep(progress_cb, stop_check,
-                                               total_units, start_time)
+        s_done, s_failed = self._summary_sweep(progress_cb, stop_check, total_units, start_time)
         done += s_done
         failed += s_failed
         return {"done": done, "failed": failed}
@@ -330,7 +340,8 @@ class Tier2Worker:
         if len(in_flight) >= max_in_flight:
             return
         rows = self.index.peek_pending(
-            tier=2, status=PENDING_TRANSCRIPT,
+            tier=2,
+            status=PENDING_TRANSCRIPT,
             newest_first=self.config.deep.newest_first,
             limit=max_in_flight + len(in_flight),
         )
@@ -341,20 +352,18 @@ class Tier2Worker:
                 continue
             # Audio files are transcribed directly; videos need their audio
             # track demuxed first.
-            fn = (
-                audio_ex.transcribe
-                if _item_kind(it) == "audio"
-                else video_ex.transcribe_video
-            )
+            fn = audio_ex.transcribe if _item_kind(it) == "audio" else video_ex.transcribe_video
             fut = transcriber.submit(
-                fn, Path(it["path"]), self.config.models.whisper, "cpu", "int8",
+                fn,
+                Path(it["path"]),
+                self.config.models.whisper,
+                "cpu",
+                "int8",
                 workers,
             )
             in_flight[it["id"]] = (fut, it)
 
-    def _drain_transcripts(
-        self, in_flight: dict[int, tuple[Future, dict]], wait: bool
-    ) -> None:
+    def _drain_transcripts(self, in_flight: dict[int, tuple[Future, dict]], wait: bool) -> None:
         """Store finished transcriptions and advance their queue items to
         pending_summary. With wait=True, block until at least one finishes."""
         if not in_flight:
@@ -382,17 +391,18 @@ class Tier2Worker:
 
         stage = TRANSCRIPT_STAGE[kind]
         tcid = self.index.store_content(
-            file_id, stage, self._version(stage),
+            file_id,
+            stage,
+            self._version(stage),
             audio_ex.format_transcript(t["segments"]),
-            meta={"language": t["language"], "duration": t["duration"],
-                  "segments": t["segments"]},
+            meta={"language": t["language"], "duration": t["duration"], "segments": t["segments"]},
         )
         tchunks = chunk_segments(t["segments"], self.config.limits.chunk_tokens)
-        self.index.store_chunks(file_id, tcid, stage,
-                                self.embedder.embed_chunks(tchunks))
+        self.index.store_chunks(file_id, tcid, stage, self.embedder.embed_chunks(tchunks))
 
-    def _summary_sweep(self, progress_cb, stop_check, total_units: int,
-                       start_time: float) -> tuple[int, int]:
+    def _summary_sweep(
+        self, progress_cb, stop_check, total_units: int, start_time: float
+    ) -> tuple[int, int]:
         """Summarize every pending_summary item. Generation (pure model calls)
         runs on `deep.summary_workers` threads; all DB reads/writes stay on
         this thread, matching the transcript machinery."""
@@ -407,7 +417,8 @@ class Tier2Worker:
                 stopping = bool(stop_check and stop_check())
                 if not stopping:
                     rows = self.index.peek_pending(
-                        tier=2, status=PENDING_SUMMARY,
+                        tier=2,
+                        status=PENDING_SUMMARY,
                         newest_first=self.config.deep.newest_first,
                         limit=workers + len(in_flight),
                     )
@@ -433,8 +444,7 @@ class Tier2Worker:
                         in_flight[it["id"]] = (fut, it, kind)
                 if not in_flight:
                     break
-                futures_wait([f for f, _, _ in in_flight.values()],
-                             return_when=FIRST_COMPLETED)
+                futures_wait([f for f, _, _ in in_flight.values()], return_when=FIRST_COMPLETED)
                 for qid in [q for q, (f, _, _) in in_flight.items() if f.done()]:
                     fut, item, kind = in_flight.pop(qid)
                     path = Path(item["path"])
@@ -453,12 +463,13 @@ class Tier2Worker:
         """Record a sweep failure; returns 1 when the item is permanently
         failed (retries exhausted), else 0 (it went back to pending_summary)."""
         log.exception("deferred summary failed on %s", item["path"])
-        self.index.mark_failed(item["id"], f"{type(e).__name__}: {e}",
-                               self.config.limits.max_retries,
-                               retry_status=PENDING_SUMMARY)
-        row = self.index.db.execute(
-            "SELECT status FROM queue WHERE id=?", (item["id"],)
-        ).fetchone()
+        self.index.mark_failed(
+            item["id"],
+            f"{type(e).__name__}: {e}",
+            self.config.limits.max_retries,
+            retry_status=PENDING_SUMMARY,
+        )
+        row = self.index.db.execute("SELECT status FROM queue WHERE id=?", (item["id"],)).fetchone()
         self.index.commit()
         if row and row["status"] == "failed":
             self.index.set_tier_status(item["file_id"], 2, "failed")
@@ -488,7 +499,8 @@ class Tier2Worker:
         transcript = self.index.get_content(file_id, "video_transcript")
         return "video", {
             "captions": (scenes[0]["body"] if scenes else "") or "(no captions available)",
-            "transcript": (transcript[0]["body"] if transcript else "") or "(no speech / no audio track)",
+            "transcript": (transcript[0]["body"] if transcript else "")
+            or "(no speech / no audio track)",
             "context": self._neighbor_context(file_id, path),
         }
 
@@ -500,10 +512,15 @@ class Tier2Worker:
             return strip_think(
                 self.client.generate(self.config.models.agent, inputs["prompt"]).strip()
             )
-        return strip_think(video_ex.summarize_video(
-            self.client, self.config.models.agent,
-            inputs["captions"], inputs["transcript"], context=inputs["context"],
-        ))
+        return strip_think(
+            video_ex.summarize_video(
+                self.client,
+                self.config.models.agent,
+                inputs["captions"],
+                inputs["transcript"],
+                context=inputs["context"],
+            )
+        )
 
     def _store_summary(self, file_id: int, kind: str, summary: str) -> None:
         """Store + embed a generated summary — main thread only."""
@@ -511,8 +528,9 @@ class Tier2Worker:
             return
         stage = SUMMARY_STAGE[kind]
         cid = self.index.store_content(file_id, stage, self._version(stage), summary)
-        chunks = chunk_text(summary, self.config.limits.chunk_tokens,
-                            self.config.limits.chunk_overlap_tokens)
+        chunks = chunk_text(
+            summary, self.config.limits.chunk_tokens, self.config.limits.chunk_overlap_tokens
+        )
         self.index.store_chunks(file_id, cid, stage, self.embedder.embed_chunks(chunks))
 
     def _top_up_prefetch(
@@ -525,8 +543,10 @@ class Tier2Worker:
     ) -> None:
         """Queue CPU prep for the next `depth` items after the current one."""
         upcoming = self.index.peek_pending(
-            tier=2, kind_priority=priority,
-            newest_first=self.config.deep.newest_first, limit=depth + 1,
+            tier=2,
+            kind_priority=priority,
+            newest_first=self.config.deep.newest_first,
+            limit=depth + 1,
         )
         for it in upcoming:
             qid = it["id"]
@@ -534,7 +554,9 @@ class Tier2Worker:
             if qid == current_id or qid in prefetched or kind not in ("image", "video"):
                 continue
             prefetched[qid] = executor.submit(
-                _prepare_cpu, kind, Path(it["path"]),
+                _prepare_cpu,
+                kind,
+                Path(it["path"]),
                 self.config.deep.video_fallback_interval_s,
             )
 
@@ -590,7 +612,9 @@ class Tier2Worker:
 
     def _process_image(self, item, path: Path, prep: dict | None = None) -> None:
         data, raw, degraded = image_ex.analyze_image(
-            self.client, self.config.models.vision, path,
+            self.client,
+            self.config.models.vision,
+            path,
             prepared=prep.get("vlm_path") if prep else None,
         )
         if degraded:
@@ -602,10 +626,12 @@ class Tier2Worker:
         cid = self.index.store_content(
             item["file_id"], "vlm_image", self._version("vlm_image"), body, meta=data
         )
-        chunks = chunk_text(body, self.config.limits.chunk_tokens,
-                            self.config.limits.chunk_overlap_tokens)
-        self.index.store_chunks(item["file_id"], cid, "vlm_image",
-                                self.embedder.embed_chunks(chunks))
+        chunks = chunk_text(
+            body, self.config.limits.chunk_tokens, self.config.limits.chunk_overlap_tokens
+        )
+        self.index.store_chunks(
+            item["file_id"], cid, "vlm_image", self.embedder.embed_chunks(chunks)
+        )
 
     def _neighbor_context(self, file_id: int, path: Path) -> str:
         """Digest of already-summarized videos in the same folder, used to prime
@@ -669,10 +695,12 @@ class Tier2Worker:
         cid = self.index.store_content(
             item["file_id"], "pdf_scan_vlm", self._version("pdf_scan_vlm"), body
         )
-        chunks = chunk_text(body, self.config.limits.chunk_tokens,
-                            self.config.limits.chunk_overlap_tokens)
-        self.index.store_chunks(item["file_id"], cid, "pdf_scan_vlm",
-                                self.embedder.embed_chunks(chunks))
+        chunks = chunk_text(
+            body, self.config.limits.chunk_tokens, self.config.limits.chunk_overlap_tokens
+        )
+        self.index.store_chunks(
+            item["file_id"], cid, "pdf_scan_vlm", self.embedder.embed_chunks(chunks)
+        )
 
     def _process_audio(self, item, path: Path) -> str | None:
         """With summaries deferred (the default), audio does no work on the
@@ -692,13 +720,18 @@ class Tier2Worker:
         )
         transcript_text = audio_ex.format_transcript(result["segments"])
         cid = self.index.store_content(
-            item["file_id"], "whisper", self._version("whisper"), transcript_text,
-            meta={"language": result["language"], "duration": result["duration"],
-                  "segments": result["segments"]},
+            item["file_id"],
+            "whisper",
+            self._version("whisper"),
+            transcript_text,
+            meta={
+                "language": result["language"],
+                "duration": result["duration"],
+                "segments": result["segments"],
+            },
         )
         chunks = chunk_segments(result["segments"], self.config.limits.chunk_tokens)
-        self.index.store_chunks(item["file_id"], cid, "whisper",
-                                self.embedder.embed_chunks(chunks))
+        self.index.store_chunks(item["file_id"], cid, "whisper", self.embedder.embed_chunks(chunks))
         # summary via agent model
         if result["text"].strip():
             try:
@@ -712,10 +745,14 @@ class Tier2Worker:
                     scid = self.index.store_content(
                         item["file_id"], "audio_summary", self._version("audio_summary"), summary
                     )
-                    schunks = chunk_text(summary, self.config.limits.chunk_tokens,
-                                         self.config.limits.chunk_overlap_tokens)
-                    self.index.store_chunks(item["file_id"], scid, "audio_summary",
-                                            self.embedder.embed_chunks(schunks))
+                    schunks = chunk_text(
+                        summary,
+                        self.config.limits.chunk_tokens,
+                        self.config.limits.chunk_overlap_tokens,
+                    )
+                    self.index.store_chunks(
+                        item["file_id"], scid, "audio_summary", self.embedder.embed_chunks(schunks)
+                    )
             except Exception as e:  # noqa: BLE001 — transcript already stored
                 log.warning("audio summary failed for %s: %s", path, e)
 
@@ -754,20 +791,25 @@ class Tier2Worker:
             if not s["captions"]:
                 continue
             cap = " | ".join(s["captions"])
-            scene_lines.append(
-                f"[{format_ts(s['start'])} - {format_ts(s['end'])}] {cap}"
-            )
+            scene_lines.append(f"[{format_ts(s['start'])} - {format_ts(s['end'])}] {cap}")
             scene_chunks.append({"text": cap, "ts_start": s["start"], "ts_end": s["end"]})
         if result.get("frames_undecodable"):
-            log.warning("no decodable video frames in %s — captions will be empty "
-                        "(audio, if any, is unaffected)", path)
+            log.warning(
+                "no decodable video frames in %s — captions will be empty "
+                "(audio, if any, is unaffected)",
+                path,
+            )
         cid = self.index.store_content(
-            file_id, "video_scenes", self._version("video_scenes"), "\n".join(scene_lines),
+            file_id,
+            "video_scenes",
+            self._version("video_scenes"),
+            "\n".join(scene_lines),
             meta={"scenes": result["scenes"]},
             degraded=bool(result.get("frames_undecodable")),
         )
-        self.index.store_chunks(file_id, cid, "video_scenes",
-                                self.embedder.embed_chunks(scene_chunks))
+        self.index.store_chunks(
+            file_id, cid, "video_scenes", self.embedder.embed_chunks(scene_chunks)
+        )
 
         if result["transcript"] and result["transcript"]["segments"]:
             self._store_transcript(file_id, result["transcript"])
@@ -777,10 +819,12 @@ class Tier2Worker:
             scid = self.index.store_content(
                 file_id, "video_summary", self._version("video_summary"), summary
             )
-            schunks = chunk_text(summary, self.config.limits.chunk_tokens,
-                                 self.config.limits.chunk_overlap_tokens)
-            self.index.store_chunks(file_id, scid, "video_summary",
-                                    self.embedder.embed_chunks(schunks))
+            schunks = chunk_text(
+                summary, self.config.limits.chunk_tokens, self.config.limits.chunk_overlap_tokens
+            )
+            self.index.store_chunks(
+                file_id, scid, "video_summary", self.embedder.embed_chunks(schunks)
+            )
         if defer:
             return "defer_transcript"
         if not summary:
@@ -790,4 +834,3 @@ class Tier2Worker:
             # done with no summary and never retrying.
             return "defer_summary"
         return None
-

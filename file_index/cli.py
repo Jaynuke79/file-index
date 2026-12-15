@@ -13,7 +13,11 @@ from pathlib import Path
 import typer
 from rich.console import Console
 from rich.progress import (
-    BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn,
+    BarColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeElapsedColumn,
 )
 from rich.table import Table
 from rich.text import Text
@@ -32,9 +36,7 @@ def _setup_logging(cfg: Config | None) -> None:
     if cfg:
         cfg.data_dir.mkdir(parents=True, exist_ok=True)
         fh = logging.FileHandler(cfg.log_path)
-        fh.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
-        )
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
         handlers.append(fh)
     logging.basicConfig(level=logging.INFO, handlers=handlers or [logging.NullHandler()])
 
@@ -115,8 +117,10 @@ def init() -> None:
                 else:
                     console.print(f"[yellow]skipped {name} — some features will fail[/yellow]")
     if not shutil.which("ffmpeg"):
-        console.print("[yellow]ffmpeg not found — video/audio extraction will fail. "
-                      "Install with: sudo apt install ffmpeg[/yellow]")
+        console.print(
+            "[yellow]ffmpeg not found — video/audio extraction will fail. "
+            "Install with: sudo apt install ffmpeg[/yellow]"
+        )
 
     path = cfg.save()
     console.print(f"\nConfig written to [bold]{path}[/bold]. Next: [bold]file-index scan[/bold]")
@@ -132,15 +136,19 @@ def scan() -> None:
 
     crawler = Crawler(cfg, index)
     with Progress(
-        SpinnerColumn(), TextColumn("{task.description}"), BarColumn(),
-        TextColumn("{task.completed}/{task.total}"), TimeElapsedColumn(),
+        SpinnerColumn(),
+        TextColumn("{task.description}"),
+        BarColumn(),
+        TextColumn("{task.completed}/{task.total}"),
+        TimeElapsedColumn(),
         console=console,
     ) as prog:
         task = prog.add_task("crawling", total=None)
 
         def crawl_cb(i, total, path):
-            prog.update(task, total=total, completed=i,
-                        description=f"crawling {Path(path).name[:40]}")
+            prog.update(
+                task, total=total, completed=i, description=f"crawling {Path(path).name[:40]}"
+            )
 
         stats = crawler.crawl(progress_cb=crawl_cb)
     console.print(
@@ -151,7 +159,9 @@ def scan() -> None:
 
     worker = Tier1Worker(cfg, index, Embedder(cfg))
     with Progress(
-        SpinnerColumn(), TextColumn("{task.description}"), TimeElapsedColumn(),
+        SpinnerColumn(),
+        TextColumn("{task.description}"),
+        TimeElapsedColumn(),
         console=console,
     ) as prog:
         task = prog.add_task("extracting")
@@ -163,7 +173,7 @@ def scan() -> None:
     index.commit()
     console.print(
         f"tier 1: [green]{result['done']} extracted[/green], [red]{result['failed']} failed[/red]. "
-        f"Keyword search is ready: [bold]file-index search \"query\"[/bold]"
+        f'Keyword search is ready: [bold]file-index search "query"[/bold]'
     )
 
 
@@ -195,15 +205,17 @@ def deep() -> None:
     units = worker.pending_units()
     steps = f", {units} pipeline steps" if units != total else ""
     console.print(
-        f"{total} files queued for deep processing{steps} "
-        "(ctrl-c safe: resumes where it left off)"
+        f"{total} files queued for deep processing{steps} (ctrl-c safe: resumes where it left off)"
     )
 
     result = None
     try:
         with Progress(
-            SpinnerColumn(), TextColumn("{task.description}"), BarColumn(),
-            TextColumn("{task.completed}/{task.total}"), TimeElapsedColumn(),
+            SpinnerColumn(),
+            TextColumn("{task.description}"),
+            BarColumn(),
+            TextColumn("{task.completed}/{task.total}"),
+            TimeElapsedColumn(),
             console=console,
         ) as prog:
             task = prog.add_task("deep", total=units)
@@ -212,8 +224,12 @@ def deep() -> None:
                 eta_s = f" ETA {int(eta // 60)}m{int(eta % 60):02d}s" if eta else ""
                 # done/remaining are pipeline steps; the total only ever
                 # shrinks (a file skipping stages), never grows.
-                prog.update(task, completed=done, total=done + remaining,
-                            description=f"{Path(path).name[:36]}{eta_s}")
+                prog.update(
+                    task,
+                    completed=done,
+                    total=done + remaining,
+                    description=f"{Path(path).name[:36]}{eta_s}",
+                )
 
             try:
                 result = worker.run(progress_cb=cb, stop_check=lambda: stop["flag"])
@@ -251,8 +267,11 @@ def _prewarm_previews_step(cfg, stop: dict) -> None:
     built = 0
     try:
         with Progress(
-            SpinnerColumn(), TextColumn("{task.description}"), BarColumn(),
-            TextColumn("{task.completed}/{task.total}"), TimeElapsedColumn(),
+            SpinnerColumn(),
+            TextColumn("{task.description}"),
+            BarColumn(),
+            TextColumn("{task.completed}/{task.total}"),
+            TimeElapsedColumn(),
             console=console,
         ) as prog:
             task = prog.add_task("previews", total=len(todo))
@@ -349,7 +368,9 @@ def ask(question: str) -> None:
 @app.command()
 def organize(
     directory: Path,
-    apply: bool = typer.Option(False, "--apply", help="Apply moves/renames after per-plan confirmation."),
+    apply: bool = typer.Option(
+        False, "--apply", help="Apply moves/renames after per-plan confirmation."
+    ),
 ) -> None:
     """Propose a reorganization of DIRECTORY (read-only unless --apply)."""
     cfg, index = _load()
@@ -372,19 +393,25 @@ def organize(
         if a.action == "mkdir":
             table.add_row("mkdir", a.dst or "", a.reason)
         elif a.action == "delete_candidate":
-            table.add_row("[yellow]delete candidate[/yellow]", a.src or "", a.reason + " (never auto-deleted)")
+            table.add_row(
+                "[yellow]delete candidate[/yellow]", a.src or "", a.reason + " (never auto-deleted)"
+            )
         else:
             table.add_row(a.action, f"{a.src}\n→ {a.dst}", a.reason)
     console.print(table)
 
     doable = [a for a in plan.actions if a.action in ("move", "rename", "mkdir")]
     if not apply:
-        console.print("\n[dim]Read-only: nothing was changed. Re-run with --apply to execute moves/renames.[/dim]")
+        console.print(
+            "\n[dim]Read-only: nothing was changed. Re-run with --apply to execute moves/renames.[/dim]"
+        )
         return
     if not doable:
         console.print("nothing applicable to apply")
         return
-    if not typer.confirm(f"Apply {len(doable)} operations (moves/renames/mkdirs only)?", default=False):
+    if not typer.confirm(
+        f"Apply {len(doable)} operations (moves/renames/mkdirs only)?", default=False
+    ):
         console.print("aborted — nothing changed")
         return
 
@@ -413,7 +440,9 @@ def organize(
             applied += 1
         except (OSError, PermissionError) as e:
             console.print(f"[red]failed: {a.action} {a.src} → {a.dst}: {e}[/red]")
-    console.print(f"[green]applied {applied}/{len(doable)} operations[/green] (audit log: {cfg.audit_log_path})")
+    console.print(
+        f"[green]applied {applied}/{len(doable)} operations[/green] (audit log: {cfg.audit_log_path})"
+    )
     _append_audit_file(cfg, index)
 
 
@@ -429,19 +458,17 @@ def _append_audit_file(cfg: Config, index: Index) -> None:
     runs append each entry exactly once."""
     import time as _time
 
-    row = index.db.execute(
-        "SELECT value FROM meta WHERE key='audit_mirrored_id'"
-    ).fetchone()
+    row = index.db.execute("SELECT value FROM meta WHERE key='audit_mirrored_id'").fetchone()
     last_id = int(row["value"]) if row else 0
-    rows = index.db.execute(
-        "SELECT * FROM audit_log WHERE id>? ORDER BY id", (last_id,)
-    ).fetchall()
+    rows = index.db.execute("SELECT * FROM audit_log WHERE id>? ORDER BY id", (last_id,)).fetchall()
     if not rows:
         return
     with open(cfg.audit_log_path, "a") as f:
         for row in rows:
             ts = _time.strftime("%Y-%m-%d %H:%M:%S", _time.localtime(row["ts"]))
-            f.write(f"{ts} {row['op']} {row['before_path'] or '-'} -> {row['after_path'] or '-'} ({row['detail']})\n")
+            f.write(
+                f"{ts} {row['op']} {row['before_path'] or '-'} -> {row['after_path'] or '-'} ({row['detail']})\n"
+            )
     index.db.execute(
         "INSERT INTO meta(key, value) VALUES('audit_mirrored_id', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -465,12 +492,17 @@ def exclude(
 
     norm = exclude_pattern(pattern)
     n = sum(
-        1 for r in index.db.execute("SELECT path FROM files WHERE deleted=0")
+        1
+        for r in index.db.execute("SELECT path FROM files WHERE deleted=0")
         if _fnmatch.fnmatch(r["path"], norm)
     )
-    if n and not yes and not typer.confirm(
-        f"Remove {n} indexed files matching {norm}? (files on disk are untouched)",
-        default=False,
+    if (
+        n
+        and not yes
+        and not typer.confirm(
+            f"Remove {n} indexed files matching {norm}? (files on disk are untouched)",
+            default=False,
+        )
     ):
         console.print("aborted — nothing changed")
         return
@@ -484,7 +516,9 @@ def exclude(
 @app.command()
 def reindex(
     stage: list[str] = typer.Option(
-        None, "--stage", "-s",
+        None,
+        "--stage",
+        "-s",
         help="Limit to these stages (repeatable). Default: every stage.",
     ),
     force: bool = typer.Option(
@@ -512,9 +546,7 @@ def reindex(
         console.print(f"[red]{e}[/red]")
         raise typer.Exit(1)
     if not stale:
-        console.print(
-            "everything is up to date — no stage's extractor or model has changed"
-        )
+        console.print("everything is up to date — no stage's extractor or model has changed")
         return
 
     table = Table(title="stages to re-extract")
@@ -529,9 +561,7 @@ def reindex(
         console.print("[dim]--dry-run: nothing was queued[/dim]")
         return
     total = len({f[0] for files in stale.values() for f in files})
-    if not yes and not typer.confirm(
-        f"Re-queue {total} file(s) for re-extraction?", default=False
-    ):
+    if not yes and not typer.confirm(f"Re-queue {total} file(s) for re-extraction?", default=False):
         console.print("aborted — nothing changed")
         return
     counts = requeue(index, stale)
@@ -546,7 +576,8 @@ def reindex(
 def purge(
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
     older_than_days: float = typer.Option(
-        0.0, "--older-than-days",
+        0.0,
+        "--older-than-days",
         help="Only purge files soft-deleted longer ago than this (0 = all).",
     ),
 ) -> None:
@@ -563,9 +594,7 @@ def purge(
     cutoff = _time.time() - older_than_days * 86400 if older_than_days > 0 else None
     where = "deleted=1" + (" AND updated_at < ?" if cutoff else "")
     params: tuple = (cutoff,) if cutoff else ()
-    n = index.db.execute(
-        f"SELECT COUNT(*) n FROM files WHERE {where}", params
-    ).fetchone()["n"]
+    n = index.db.execute(f"SELECT COUNT(*) n FROM files WHERE {where}", params).fetchone()["n"]
     if not n:
         console.print("nothing to purge — no soft-deleted files match")
         return
@@ -583,9 +612,13 @@ def purge(
     live_keys = index.live_thumb_keys()
     thumbs = prune_thumbs(cfg.data_dir / "thumbs", live_keys)
     previews = prune_previews(cfg.data_dir / "previews", live_keys)
-    index.audit("purge", None, None,
-                f"files={stats['files']} content={stats['content']} "
-                f"chunks={stats['chunks']} thumbs={thumbs} previews={previews}")
+    index.audit(
+        "purge",
+        None,
+        None,
+        f"files={stats['files']} content={stats['content']} "
+        f"chunks={stats['chunks']} thumbs={thumbs} previews={previews}",
+    )
     console.print(
         f"purged [green]{stats['files']} files[/green] "
         f"({stats['content']} extractions, {stats['chunks']} chunks, "
@@ -626,7 +659,8 @@ def browse(
         True, "--open/--no-open", help="Open the UI in the default browser."
     ),
     prewarm: bool = typer.Option(
-        True, "--prewarm/--no-prewarm",
+        True,
+        "--prewarm/--no-prewarm",
         help="Transcode missing video previews in the background so first "
         "views are instant (CPU-heavy until the backlog is done; resumable).",
     ),
@@ -667,11 +701,19 @@ def status() -> None:
     for col in ("pending", "done", "failed"):
         table.add_column(col, justify="right")
     t1, t2 = stats["tier1"], stats["tier2"]
-    table.add_row("1 (metadata)", str(t1.get("pending_metadata", 0)), str(t1.get("done", 0)), str(t1.get("failed", 0)))
+    table.add_row(
+        "1 (metadata)",
+        str(t1.get("pending_metadata", 0)),
+        str(t1.get("done", 0)),
+        str(t1.get("failed", 0)),
+    )
     table.add_row(
         "2 (deep)",
-        str(t2.get("pending_deep", 0) + t2.get("pending_transcript", 0)
-            + t2.get("pending_summary", 0)),
+        str(
+            t2.get("pending_deep", 0)
+            + t2.get("pending_transcript", 0)
+            + t2.get("pending_summary", 0)
+        ),
         str(t2.get("done", 0)),
         str(t2.get("failed", 0)),
     )
@@ -689,7 +731,9 @@ def status() -> None:
 
     n_files = index.db.execute("SELECT COUNT(*) n FROM files WHERE deleted=0").fetchone()["n"]
     n_chunks = index.db.execute("SELECT COUNT(*) n FROM chunks").fetchone()["n"]
-    n_emb = index.db.execute("SELECT COUNT(*) n FROM chunks WHERE embedding IS NOT NULL").fetchone()["n"]
+    n_emb = index.db.execute(
+        "SELECT COUNT(*) n FROM chunks WHERE embedding IS NOT NULL"
+    ).fetchone()["n"]
     db_size = cfg.db_path.stat().st_size if cfg.db_path.exists() else 0
     console.print(
         f"{n_files} files, {n_chunks} chunks ({n_emb} embedded), index size {_human(db_size)}"

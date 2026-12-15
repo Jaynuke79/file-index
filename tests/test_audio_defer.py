@@ -76,9 +76,10 @@ def test_background_transcription_uses_cpu_and_stores_whisper_stage(audio_item, 
     assert rows and "quarterly numbers" in rows[0]["body"]
     assert index.get_content(fid, "video_transcript") == []  # audio stage, not video
     # advanced to the summary sweep
-    assert index.db.execute(
-        "SELECT status FROM queue WHERE file_id=?", (fid,)
-    ).fetchone()["status"] == PENDING_SUMMARY
+    assert (
+        index.db.execute("SELECT status FROM queue WHERE file_id=?", (fid,)).fetchone()["status"]
+        == PENDING_SUMMARY
+    )
 
 
 def test_summary_sweep_writes_audio_summary(audio_item):

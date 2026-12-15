@@ -61,7 +61,9 @@ def test_tier2_priority_and_ordering(tmp_env):
 
     order = []
     while True:
-        item = index.next_pending(tier=2, kind_priority=["image", "audio", "video"], newest_first=True)
+        item = index.next_pending(
+            tier=2, kind_priority=["image", "audio", "video"], newest_first=True
+        )
         if item is None:
             break
         order.append(item["path"].rsplit("/", 1)[-1])

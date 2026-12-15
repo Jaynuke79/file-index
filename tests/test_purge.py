@@ -13,9 +13,14 @@ def _indexed(index, path, fid_hash, mtime=1000.0, body="secret tax return 2024")
     path.write_text(body)
     fid = index.upsert_file(str(path), fid_hash, len(body), mtime, "text/plain", "text")
     cid = index.store_content(fid, "text", "text-1.0", body)
-    index.store_chunks(fid, cid, "text", [
-        {"text": body, "ts_start": None, "ts_end": None, "embedding": [0.1, 0.2, 0.3]},
-    ])
+    index.store_chunks(
+        fid,
+        cid,
+        "text",
+        [
+            {"text": body, "ts_start": None, "ts_end": None, "embedding": [0.1, 0.2, 0.3]},
+        ],
+    )
     index.commit()
     return fid
 
@@ -60,8 +65,7 @@ def test_purge_respects_older_than_cutoff(tmp_env):
     old = _indexed(index, root / "old.txt", "h1")
     recent = _indexed(index, root / "recent.txt", "h2")
     index.mark_deleted(old)
-    index.db.execute("UPDATE files SET updated_at=? WHERE id=?",
-                     (time.time() - 30 * 86400, old))
+    index.db.execute("UPDATE files SET updated_at=? WHERE id=?", (time.time() - 30 * 86400, old))
     index.mark_deleted(recent)
     index.commit()
 

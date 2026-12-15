@@ -26,13 +26,22 @@ def populated(tmp_env):
     img_path = root / "cat.png"
     Image.new("RGB", (64, 48), (200, 120, 40)).save(img_path)
 
-    fid_img = index.upsert_file(str(img_path), "h1", img_path.stat().st_size, 100.0, "image/png", "image")
+    fid_img = index.upsert_file(
+        str(img_path), "h1", img_path.stat().st_size, 100.0, "image/png", "image"
+    )
     index.store_content(
-        fid_img, "vlm_image", "image-1.2",
+        fid_img,
+        "vlm_image",
+        "image-1.2",
         "A ginger cat sleeping on a windowsill",
-        meta={"description": "A ginger cat sleeping on a windowsill in the sun",
-              "ocr_text": "", "type": "photo", "objects": ["cat", "windowsill"],
-              "people_count": 0, "inferred_context": "pet photo"},
+        meta={
+            "description": "A ginger cat sleeping on a windowsill in the sun",
+            "ocr_text": "",
+            "type": "photo",
+            "objects": ["cat", "windowsill"],
+            "people_count": 0,
+            "inferred_context": "pet photo",
+        },
     )
     index.set_tier_status(fid_img, 2, "done")
 
@@ -70,7 +79,9 @@ def test_list_files_captions_and_order(populated):
     by_id = {f["id"]: f for f in r["files"]}
     assert ids["gone"] not in by_id
     # vlm meta description is preferred over the flattened body
-    assert by_id[ids["img"]]["caption"].startswith("A ginger cat sleeping on a windowsill in the sun")
+    assert by_id[ids["img"]]["caption"].startswith(
+        "A ginger cat sleeping on a windowsill in the sun"
+    )
     assert by_id[ids["img"]]["vlm_type"] == "photo"
     assert by_id[ids["vid"]]["caption_stage"] == "video_summary"
     # newest mtime first
@@ -203,10 +214,22 @@ def previews(tmp_env):
     if shutil.which("ffmpeg"):
         mov_path = root / "clip.mov"
         subprocess.run(
-            ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
-             "-i", "testsrc=size=64x48:rate=10:duration=1",
-             "-pix_fmt", "yuv420p", str(mov_path)],
-            check=True, capture_output=True, timeout=120,
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=64x48:rate=10:duration=1",
+                "-pix_fmt",
+                "yuv420p",
+                str(mov_path),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=120,
         )
         fid_mov = index.upsert_file(
             str(mov_path), "h2", mov_path.stat().st_size, 200.0, "video/quicktime", "video"
@@ -304,8 +327,7 @@ def test_preview_manager_builds_once_across_threads(tmp_path, monkeypatch):
     src, out = tmp_path / "a.mov", tmp_path / "1-100.mp4"
     results = []
     threads = [
-        threading.Thread(target=lambda: results.append(mgr.ensure(src, out)))
-        for _ in range(4)
+        threading.Thread(target=lambda: results.append(mgr.ensure(src, out))) for _ in range(4)
     ]
     for t in threads:
         t.start()
@@ -333,10 +355,22 @@ def test_prewarm_builds_previews_without_requests(tmp_env):
 
     mov_path = root / "clip.mov"
     subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
-         "-i", "testsrc=size=64x48:rate=10:duration=1",
-         "-pix_fmt", "yuv420p", str(mov_path)],
-        check=True, capture_output=True, timeout=120,
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x48:rate=10:duration=1",
+            "-pix_fmt",
+            "yuv420p",
+            str(mov_path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=120,
     )
     index.upsert_file(
         str(mov_path), "h1", mov_path.stat().st_size, 100.0, "video/quicktime", "video"

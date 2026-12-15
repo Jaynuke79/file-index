@@ -40,10 +40,10 @@ def _enqueue(index, root, name, kind, mime, status=PENDING_DEEP, mtime=100.0):
 
 def test_pending_units_weights_stages(tmp_env):
     cfg, index, root = tmp_env
-    _enqueue(index, root, "a.mp4", "video", "video/mp4")                       # 3
+    _enqueue(index, root, "a.mp4", "video", "video/mp4")  # 3
     _enqueue(index, root, "b.mp3", "audio", "audio/mpeg", PENDING_TRANSCRIPT)  # 2
-    _enqueue(index, root, "c.jpg", "image", "image/jpeg")                      # 1
-    _enqueue(index, root, "d.mp4", "video", "video/mp4", PENDING_SUMMARY)      # 1
+    _enqueue(index, root, "c.jpg", "image", "image/jpeg")  # 1
+    _enqueue(index, root, "d.mp4", "video", "video/mp4", PENDING_SUMMARY)  # 1
     index.commit()
 
     worker = Tier2Worker(cfg, index, client=MagicMock())
@@ -60,14 +60,19 @@ def test_progress_total_never_grows_across_deferrals(tmp_env, monkeypatch):
     def fake_process_video(path, client, **kwargs):
         return {
             "scenes": [{"start": 0.0, "end": 5.0, "captions": [f"scene of {path.name}"]}],
-            "transcript": None, "summary": "",
+            "transcript": None,
+            "summary": "",
         }
 
     monkeypatch.setattr(video_ex, "process_video", fake_process_video)
     monkeypatch.setattr(
-        video_ex, "transcribe_video",
-        lambda *a, **k: {"language": "en", "duration": 5.0,
-                         "segments": [{"start": 0.0, "end": 2.0, "text": "speech"}]},
+        video_ex,
+        "transcribe_video",
+        lambda *a, **k: {
+            "language": "en",
+            "duration": 5.0,
+            "segments": [{"start": 0.0, "end": 2.0, "text": "speech"}],
+        },
     )
 
     worker = Tier2Worker(cfg, index, client=FakeOllama())

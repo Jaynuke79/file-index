@@ -84,9 +84,7 @@ class OllamaClient:
             ("generate", {"model": model, "keep_alive": 0}),
             ("embed", {"model": model, "input": [], "keep_alive": 0}),
         ):
-            r = requests.post(
-                f"{self.base_url}/api/{endpoint}", json=payload, timeout=self.timeout
-            )
+            r = requests.post(f"{self.base_url}/api/{endpoint}", json=payload, timeout=self.timeout)
             if r.ok:
                 return
 
@@ -136,16 +134,12 @@ class OllamaClient:
         if self.keep_alive is not None:
             payload["keep_alive"] = self.keep_alive
         if images:
-            payload["images"] = [
-                base64.b64encode(p.read_bytes()).decode() for p in images
-            ]
+            payload["images"] = [base64.b64encode(p.read_bytes()).decode() for p in images]
         if format_json:
             payload["format"] = "json"
         if options:
             payload["options"] = options
-        r = requests.post(
-            f"{self.base_url}/api/generate", json=payload, timeout=self.timeout
-        )
+        r = requests.post(f"{self.base_url}/api/generate", json=payload, timeout=self.timeout)
         r.raise_for_status()
         return r.json().get("response", "")
 
@@ -162,8 +156,6 @@ class OllamaClient:
             payload["tools"] = tools
         if options:
             payload["options"] = options
-        r = requests.post(
-            f"{self.base_url}/api/chat", json=payload, timeout=self.timeout
-        )
+        r = requests.post(f"{self.base_url}/api/chat", json=payload, timeout=self.timeout)
         r.raise_for_status()
         return r.json().get("message", {})
