@@ -233,7 +233,7 @@ agent CLI ← search/organize tools ← index
 .venv/bin/pytest
 ```
 
-178 tests, no GPU or network required — models and Whisper are mocked, and the
+186 tests, no GPU or network required — models and Whisper are mocked, and the
 handful of tests that need real ffmpeg generate their own clips and skip when it
 is absent.
 
