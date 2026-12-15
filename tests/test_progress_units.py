@@ -6,9 +6,17 @@ and as still pending.
 
 from unittest.mock import MagicMock
 
+import pytest
+
 import file_index.extractors.video as video_ex
+import file_index.queue as queue_mod
 from file_index.index import PENDING_DEEP, PENDING_SUMMARY, PENDING_TRANSCRIPT
 from file_index.queue import Tier2Worker
+
+
+@pytest.fixture(autouse=True)
+def _ffmpeg_present(monkeypatch):
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
 
 
 class FakeOllama:
@@ -89,5 +97,5 @@ def test_progress_total_never_grows_across_deferrals(tmp_env, monkeypatch):
     dones = [d for d, _ in seen]
     assert dones == sorted(dones)
     # result counts whole files, and everything drained
-    assert result == {"done": 3, "failed": 0}
+    assert result == {"done": 3, "failed": 0, "stopped": None}
     assert worker.pending_units() == 0

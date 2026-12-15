@@ -201,6 +201,11 @@ def deep() -> None:
         console.print("tier-2 queue is empty")
         _prewarm_previews_step(cfg, stop)
         return
+    stats = index.queue_stats()
+    if total == stats["waiting"]:
+        console.print(_waiting_note(stats))
+        _prewarm_previews_step(cfg, stop)
+        return
     units = worker.pending_units()
     steps = f", {units} pipeline steps" if units != total else ""
     console.print(
@@ -245,8 +250,24 @@ def deep() -> None:
             f"tier 2: [green]{result['done']} processed[/green], [red]{result['failed']} failed[/red], "
             f"{worker.pending_count()} remaining"
         )
+        stats = index.queue_stats()
+        if stats["waiting"]:
+            console.print(_waiting_note(stats))
+        if result["stopped"]:
+            console.print(f"[red]stopped: {result['stopped']}[/red]")
+            raise typer.Exit(1)
     if not stop["flag"]:
         _prewarm_previews_step(cfg, stop)
+
+
+def _waiting_note(stats: dict) -> str:
+    from datetime import UTC, datetime
+
+    next_at = datetime.fromtimestamp(stats["next_retry_at"], tz=UTC).astimezone().strftime("%H:%M")
+    return (
+        f"{stats['waiting']} waiting for retry after a model outage (next at {next_at}); "
+        "`file-index retry --waiting` releases them now"
+    )
 
 
 def _prewarm_previews_step(cfg, stop: dict) -> None:
@@ -627,6 +648,86 @@ def purge(
 
 
 @app.command()
+def retry(
+    path: str = typer.Option(None, "--path", help="Only items under this directory or file."),
+    error: str = typer.Option(None, "--error", help="Only items whose error contains this text."),
+    kind: str = typer.Option(None, "--kind", help="Only this kind (image, audio, video, ...)."),
+    waiting: bool = typer.Option(
+        False,
+        "--waiting",
+        help="Instead of failed items, release items waiting out a model outage so "
+        "`deep` picks them up now.",
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show what would change and exit."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation."),
+) -> None:
+    """Re-queue tier-2 items that ended `failed`, then run `deep` to process them.
+
+    Each item resumes at the stage its stored results allow (a video with
+    captions and no transcript goes back to transcription, not captioning) and
+    its retry counters are cleared. Tier-1 items and finished items are never
+    touched.
+    """
+    cfg, index = _load()
+    for flag, value in (("--path", path), ("--error", error), ("--kind", kind)):
+        if value is not None and not value.strip():
+            console.print(f"[red]{flag} must not be empty[/red]")
+            raise typer.Exit(1)
+    prefix = None
+    if path:
+        prefix = str(Path(path).expanduser().resolve())
+        try:
+            _assert_inside(cfg, Path(prefix))
+        except PermissionError as e:
+            console.print(f"[red]{e}[/red]")
+            raise typer.Exit(1)
+
+    if waiting:
+        _retry_waiting(index, prefix, error, kind, dry_run)
+        return
+
+    rows = index.select_failed(prefix, error, kind)
+    if not rows:
+        console.print("no failed tier-2 items match")
+        return
+    by_error: dict[str, int] = {}
+    for r in rows:
+        key = (r["error"] or "unknown").split(":", 1)[0]
+        by_error[key] = by_error.get(key, 0) + 1
+    table = Table(title="failed items to re-queue")
+    table.add_column("error type")
+    table.add_column("items", justify="right")
+    for key, n in sorted(by_error.items(), key=lambda kv: -kv[1]):
+        table.add_row(_printable(key), str(n))
+    console.print(table)
+    if dry_run:
+        console.print("[dim]--dry-run: nothing was queued[/dim]")
+        return
+    if not yes and not typer.confirm(f"Re-queue {len(rows)} failed item(s)?", default=False):
+        console.print("aborted — nothing changed")
+        return
+    counts = index.reset_for_retry(rows)
+    resumed = ", ".join(f"{n} at {status}" for status, n in sorted(counts.items()))
+    console.print(
+        f"re-queued [green]{len(rows)}[/green] item(s) ({resumed}). "
+        "Run [bold]file-index deep[/bold] to process them."
+    )
+
+
+def _retry_waiting(
+    index: Index, prefix: str | None, error: str | None, kind: str | None, dry_run: bool
+) -> None:
+    if dry_run:
+        n = index.count_waiting(prefix, error, kind)
+        console.print(
+            f"[dim]--dry-run: would release {n} waiting item(s); nothing was released[/dim]"
+        )
+        return
+    released = index.release_waiting(prefix, error, kind)
+    console.print(f"released [green]{released}[/green] waiting item(s) for the next `deep` run")
+
+
+@app.command()
 def watch() -> None:
     """Watch roots for changes and index them incrementally (daemon)."""
     cfg, index = _load()
@@ -750,6 +851,8 @@ def status() -> None:
         str(t2.get("failed", 0)),
     )
     console.print(table)
+    if stats["waiting"]:
+        console.print(_waiting_note(stats))
 
     kinds = Table(title="files by type")
     kinds.add_column("kind")

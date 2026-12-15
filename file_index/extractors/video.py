@@ -18,6 +18,7 @@ from pathlib import Path
 # which floods the console on damaged streams. Must be set before cv2 loads.
 os.environ.setdefault("OPENCV_FFMPEG_LOGLEVEL", "-8")  # AV_LOG_QUIET
 
+from ..failures import RunStop, Transient, classify
 from ..ollama_client import OllamaClient
 from ..util import format_ts
 from . import audio as audio_ex
@@ -207,8 +208,34 @@ def extract_audio_track(path: Path, out_path: Path) -> Path | None:
             check=True,
         )
         return out_path if out_path.exists() and out_path.stat().st_size > 44 else None
-    except (subprocess.SubprocessError, OSError):
+    except subprocess.SubprocessError:
         return None
+    except OSError as e:
+        raise audio_ex.TranscriberUnavailable(f"ffmpeg could not be run: {e}") from e
+
+
+def _retry_outage_captions(
+    client: OllamaClient,
+    vision_model: str,
+    prompt: str,
+    failed: list[tuple[list, int, Path, BaseException]],
+) -> None:
+    """Captions that failed because the backend was unreachable or refused the
+    run get one more try before the video is stored. One that still fails that
+    way aborts the video, so it is retried later instead of kept with a hole.
+    Failures that are the frame's own fault are left as they are."""
+    classified = [(entry, classify(entry[3])) for entry in failed]
+    classified.sort(key=lambda pair: not isinstance(pair[1], RunStop))
+    for (captions, slot, frame, _error), outage in classified:
+        if not isinstance(outage, Transient | RunStop):
+            continue
+        try:
+            captions[slot] = client.generate(vision_model, prompt, images=[frame]).strip()
+        except Exception as e:
+            retry_outage = classify(e)
+            if isinstance(retry_outage, Transient | RunStop):
+                raise retry_outage from e
+            log.warning("caption retry failed (%s)", e)
 
 
 def process_video(
@@ -269,7 +296,8 @@ def process_video(
 
     scene_results = []
     skipped_dups = 0
-    caption_attempts = caption_failures = 0
+    caption_attempts = 0
+    failed_captions: list[tuple[list, int, Path, BaseException]] = []
     frames_decoded = frames_failed = 0
     seen_hashes: list[int] = []
     with tempfile.TemporaryDirectory(prefix="file-index-video-") as tmp:
@@ -330,18 +358,25 @@ def process_video(
                                     seen_hashes.append(h)
                             caption_attempts += 1
                             caption_futs.append(
-                                cap_pool.submit(
-                                    client.generate, vision_model, caption_prompt, images=[frame]
+                                (
+                                    frame,
+                                    cap_pool.submit(
+                                        client.generate,
+                                        vision_model,
+                                        caption_prompt,
+                                        images=[frame],
+                                    ),
                                 )
                             )
                         dispatched.append((start, end, caption_futs))
                     for i, (start, end, caption_futs) in enumerate(dispatched):
-                        captions = []
-                        for fut in caption_futs:
+                        captions: list[str | None] = []
+                        for frame, fut in caption_futs:
                             try:
                                 captions.append(fut.result().strip())
                             except Exception as e:  # noqa: BLE001 — keep other scenes going
-                                caption_failures += 1
+                                failed_captions.append((captions, len(captions), frame, e))
+                                captions.append(None)
                                 log.warning("caption failed scene %d of %s: %s", base + i, path, e)
                         scene_results.append(
                             {"start": round(start, 2), "end": round(end, 2), "captions": captions}
@@ -359,9 +394,19 @@ def process_video(
                         break
             finally:
                 cap_pool.shutdown(wait=True, cancel_futures=True)
-            wav = wav_future.result() if wav_future else None
+            wav = None
+            transcript_error: Exception | None = None
+            if wav_future:
+                try:
+                    wav = wav_future.result()
+                except audio_ex.TranscriberUnavailable as e:
+                    transcript_error = e
         if skipped_dups:
             log.info("%s: skipped %d near-duplicate frames", path.name, skipped_dups)
+        _retry_outage_captions(client, vision_model, caption_prompt, failed_captions)
+        caption_failures = sum(c is None for s in scene_results for c in s["captions"])
+        for s in scene_results:
+            s["captions"] = [c for c in s["captions"] if c is not None]
         # Every VLM call failing means the model/server is broken, not the
         # video: raise so the queue retries this file later instead of
         # storing empty captions and marking it done forever.
@@ -380,7 +425,8 @@ def process_video(
                 transcript = audio_ex.transcribe(
                     wav, whisper_model, whisper_device, whisper_compute_type
                 )
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:  # noqa: BLE001 — reported to the caller, which retries
+                transcript_error = e
                 log.warning("whisper failed for %s: %s", path, e)
 
     captions_text = (
@@ -397,7 +443,7 @@ def process_video(
         else "(no speech / no audio track)"
     )
     summary = ""
-    if summarize:
+    if summarize and transcript_error is None:
         try:
             summary = summarize_video(client, agent_model, captions_text, transcript_text, context)
         except Exception as e:  # noqa: BLE001
@@ -414,6 +460,7 @@ def process_video(
         # the caller marks the stored scenes degraded rather than passing them
         # off as a real result.
         "frames_undecodable": frames_failed > 0 and frames_decoded == 0,
+        "transcript_error": transcript_error,
     }
 
 
