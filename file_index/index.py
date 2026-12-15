@@ -13,6 +13,7 @@ import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
 from .util import fts_escape
 
@@ -99,6 +100,8 @@ CREATE TABLE IF NOT EXISTS queue (
     error TEXT,
     retries INTEGER DEFAULT 0,
     updated_at REAL,
+    not_before REAL,
+    outage_count INTEGER NOT NULL DEFAULT 0,
     UNIQUE(file_id, tier)
 );
 CREATE INDEX IF NOT EXISTS idx_queue_status ON queue(status, tier);
@@ -155,6 +158,7 @@ class Index:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate()
         self._vec_dim: int | None = None
         self._has_vec = self._try_load_sqlite_vec()
         # The vec table may exist from an earlier process; deletions must
@@ -166,6 +170,27 @@ class Index:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunk_vec'"
             ).fetchone()
         )
+
+    _QUEUE_COLUMNS: ClassVar[dict[str, str]] = {
+        "not_before": "REAL",
+        "outage_count": "INTEGER NOT NULL DEFAULT 0",
+    }
+
+    def _migrate(self) -> None:
+        """Add queue columns that databases created by older versions lack.
+        Only adds columns; no stored row is rewritten."""
+        for name, decl in self._QUEUE_COLUMNS.items():
+            if self._queue_has_column(name):
+                continue
+            try:
+                self.db.execute(f"ALTER TABLE queue ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError as e:
+                if "duplicate column name" not in str(e) or not self._queue_has_column(name):
+                    raise
+        self.db.commit()
+
+    def _queue_has_column(self, name: str) -> bool:
+        return any(r["name"] == name for r in self.db.execute("PRAGMA table_info(queue)"))
 
     def _try_load_sqlite_vec(self) -> bool:
         try:
@@ -423,7 +448,8 @@ class Index:
         self.db.execute(
             "INSERT INTO queue(file_id, tier, status, kind, mtime, updated_at) VALUES(?,?,?,?,?,?) "
             "ON CONFLICT(file_id, tier) DO UPDATE SET status=excluded.status, kind=excluded.kind, "
-            "mtime=excluded.mtime, error=NULL, retries=0, updated_at=excluded.updated_at",
+            "mtime=excluded.mtime, error=NULL, retries=0, not_before=NULL, outage_count=0, "
+            "updated_at=excluded.updated_at",
             (file_id, tier, status, kind, mtime, time.time()),
         )
 
@@ -459,20 +485,33 @@ class Index:
             f"SELECT q.*, f.path, f.kind AS file_kind, f.mime FROM queue q "
             f"JOIN files f ON f.id=q.file_id "
             f"WHERE q.status=? AND q.tier=? AND f.deleted=0 "
+            f"AND (q.not_before IS NULL OR q.not_before <= ?) "
             f"ORDER BY {', '.join(order)} LIMIT ?",
-            (status, tier, limit),
+            (status, tier, time.time(), limit),
         ).fetchall()
 
     def mark_done(self, queue_id: int) -> None:
         self.db.execute(
-            "UPDATE queue SET status=?, error=NULL, updated_at=? WHERE id=?",
+            "UPDATE queue SET status=?, error=NULL, not_before=NULL, outage_count=0, "
+            "updated_at=? WHERE id=?",
             (DONE, time.time(), queue_id),
         )
 
     def set_queue_status(self, queue_id: int, status: str) -> None:
         self.db.execute(
-            "UPDATE queue SET status=?, updated_at=? WHERE id=?",
+            "UPDATE queue SET status=?, not_before=NULL, outage_count=0, updated_at=? WHERE id=?",
             (status, time.time(), queue_id),
+        )
+
+    def defer(self, queue_id: int, error: str, delay_s: float, status: str) -> None:
+        """Park an item after an outage: it keeps `status`, is not dispatched
+        until the delay has passed, and `retries` is left alone because the
+        file did nothing wrong."""
+        now = time.time()
+        self.db.execute(
+            "UPDATE queue SET status=?, error=?, not_before=?, outage_count=outage_count+1, "
+            "updated_at=? WHERE id=?",
+            (status, error[:2000], now + delay_s, now, queue_id),
         )
 
     def mark_failed(
@@ -500,7 +539,103 @@ class Index:
             "SELECT tier, status, COUNT(*) n FROM queue GROUP BY tier, status"
         ):
             stats[f"tier{row['tier']}"][row["status"]] = row["n"]
+        waiting = self.db.execute(
+            "SELECT COUNT(*) n, MIN(not_before) next_at FROM queue "
+            "WHERE status LIKE 'pending%' AND not_before > ?",
+            (time.time(),),
+        ).fetchone()
+        stats["waiting"] = waiting["n"]
+        stats["next_retry_at"] = waiting["next_at"]
         return stats
+
+    @staticmethod
+    def _like_escape(text: str) -> str:
+        return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    def _tier2_scope(
+        self, statuses_sql: str, path_prefix: str | None, error: str | None, kind: str | None
+    ) -> tuple[str, list]:
+        where = f"q.tier=2 AND f.deleted=0 AND {statuses_sql}"
+        params: list = []
+        if path_prefix:
+            esc = self._like_escape(path_prefix.rstrip("/"))
+            where += " AND (f.path = ? OR f.path LIKE ? ESCAPE '\\')"
+            params += [path_prefix.rstrip("/"), esc + "/%"]
+        if error:
+            where += " AND q.error LIKE ? ESCAPE '\\'"
+            params.append("%" + self._like_escape(error) + "%")
+        if kind:
+            where += " AND COALESCE(NULLIF(q.kind, ''), f.kind) = ?"
+            params.append(kind)
+        return where, params
+
+    def select_failed(
+        self, path_prefix: str | None = None, error: str | None = None, kind: str | None = None
+    ) -> list[sqlite3.Row]:
+        """Failed tier-2 items of files still indexed, optionally narrowed."""
+        where, params = self._tier2_scope("q.status=?", path_prefix, error, kind)
+        return self.db.execute(
+            "SELECT q.id, q.file_id, q.error, f.path, "
+            "COALESCE(NULLIF(q.kind, ''), f.kind) AS kind "
+            f"FROM queue q JOIN files f ON f.id=q.file_id WHERE {where} ORDER BY f.path",
+            [FAILED, *params],
+        ).fetchall()
+
+    def reset_for_retry(self, rows: list[sqlite3.Row]) -> dict[str, int]:
+        """Put failed items back in the queue at the stage their stored content
+        allows, with every counter cleared. One transaction. Returns the
+        number of items per resume status."""
+        now = time.time()
+        counts: dict[str, int] = {}
+        for r in rows:
+            status = self._resume_status(r["file_id"], r["kind"])
+            self.db.execute(
+                "UPDATE queue SET status=?, retries=0, outage_count=0, not_before=NULL, "
+                "error=NULL, updated_at=? WHERE id=?",
+                (status, now, r["id"]),
+            )
+            self.db.execute(
+                "UPDATE files SET tier2_status=NULL, updated_at=? WHERE id=?", (now, r["file_id"])
+            )
+            counts[status] = counts.get(status, 0) + 1
+        self.db.commit()
+        return counts
+
+    def _resume_status(self, file_id: int, kind: str | None) -> str:
+        stages = {
+            r["stage"]
+            for r in self.db.execute("SELECT stage FROM content WHERE file_id=?", (file_id,))
+        }
+        if kind == "audio" and "whisper" in stages:
+            return PENDING_SUMMARY
+        if kind == "video" and "video_scenes" in stages:
+            return PENDING_SUMMARY if "video_transcript" in stages else PENDING_TRANSCRIPT
+        return PENDING_DEEP
+
+    def count_waiting(
+        self, path_prefix: str | None = None, error: str | None = None, kind: str | None = None
+    ) -> int:
+        where, params = self._tier2_scope(
+            "q.status LIKE 'pending%' AND q.not_before IS NOT NULL", path_prefix, error, kind
+        )
+        return self.db.execute(
+            f"SELECT COUNT(*) n FROM queue q JOIN files f ON f.id=q.file_id WHERE {where}", params
+        ).fetchone()["n"]
+
+    def release_waiting(
+        self, path_prefix: str | None = None, error: str | None = None, kind: str | None = None
+    ) -> int:
+        """Clear the backoff on parked items so they dispatch now."""
+        where, params = self._tier2_scope(
+            "q.status LIKE 'pending%' AND q.not_before IS NOT NULL", path_prefix, error, kind
+        )
+        cur = self.db.execute(
+            "UPDATE queue SET not_before=NULL WHERE id IN "
+            f"(SELECT q.id FROM queue q JOIN files f ON f.id=q.file_id WHERE {where})",
+            params,
+        )
+        self.db.commit()
+        return cur.rowcount
 
     def failures(self, limit: int = 50) -> list[sqlite3.Row]:
         return self.db.execute(

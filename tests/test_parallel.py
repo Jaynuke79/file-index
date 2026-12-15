@@ -147,7 +147,7 @@ def test_tier2_prefetch_prepares_upcoming_images(tmp_env, monkeypatch):
     cfg.deep.prefetch_files = 2
     worker = Tier2Worker(cfg, index, client=FakeOllama())
     result = worker.run()
-    assert result == {"done": 3, "failed": 0}
+    assert result == {"done": 3, "failed": 0, "stopped": None}
     # every file after the first got a prefetched, VLM-safe image
     assert seen[0]["prepared"] is None
     for call in seen[1:]:
@@ -169,7 +169,7 @@ def test_tier2_prefetch_disabled_still_works(tmp_env):
 
     cfg.deep.prefetch_files = 0
     worker = Tier2Worker(cfg, index, client=FakeOllama())
-    assert worker.run() == {"done": 1, "failed": 0}
+    assert worker.run() == {"done": 1, "failed": 0, "stopped": None}
 
 
 def test_neighbor_context_same_folder_only(tmp_env):

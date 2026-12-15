@@ -117,7 +117,7 @@ def test_summary_sweep_runs_workers_in_parallel(tmp_env):
     worker = Tier2Worker(cfg, index, client=ConcurrencyClient(reply="a summary"))
     result = worker.run()
 
-    assert result == {"done": 6, "failed": 0}
+    assert result == {"done": 6, "failed": 0, "stopped": None}
     assert worker.client.max_active >= 2  # summaries overlapped
     for fid in fids:
         assert index.get_content(fid, "video_summary")[0]["body"] == "a summary"
@@ -133,5 +133,5 @@ def test_summary_sweep_serial_when_one_worker(tmp_env):
 
     worker = Tier2Worker(cfg, index, client=ConcurrencyClient(reply="a summary"))
     result = worker.run()
-    assert result == {"done": 1, "failed": 0}
+    assert result == {"done": 1, "failed": 0, "stopped": None}
     assert worker.client.max_active == 1

@@ -1,9 +1,17 @@
 """Deferred video summaries: captions/transcripts store immediately, the
 summary runs in an end-of-run sweep with the agent model loaded once."""
 
+import pytest
+
 import file_index.extractors.video as video_ex
+import file_index.queue as queue_mod
 from file_index.config import load_config
 from file_index.queue import Tier2Worker
+
+
+@pytest.fixture(autouse=True)
+def _ffmpeg_present(monkeypatch):
+    monkeypatch.setattr(queue_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
 
 
 class FakeOllama:
@@ -48,11 +56,12 @@ def test_deferred_summary_full_run(tmp_env, monkeypatch):
     fid, _ = enqueue_video(index, root, "clip.mp4")
     index.commit()
     monkeypatch.setattr(video_ex, "process_video", fake_process_video)
+    monkeypatch.setattr(video_ex, "extract_audio_track", lambda p, out: None)
 
     client = FakeOllama()
     worker = Tier2Worker(cfg, index, client=client)
     result = worker.run()
-    assert result == {"done": 1, "failed": 0}
+    assert result == {"done": 1, "failed": 0, "stopped": None}
 
     # scenes stored by the caption phase, summary stored by the sweep
     assert index.get_content(fid, "video_scenes")
@@ -131,7 +140,7 @@ def test_inline_mode_when_defer_disabled(tmp_env, monkeypatch):
 
     monkeypatch.setattr(video_ex, "process_video", inline_process_video)
     worker = Tier2Worker(cfg, index, client=FakeOllama())
-    assert worker.run() == {"done": 1, "failed": 0}
+    assert worker.run() == {"done": 1, "failed": 0, "stopped": None}
     summary = index.get_content(fid, "video_summary")
     assert summary and summary[0]["body"] == "inline summary"
     assert (

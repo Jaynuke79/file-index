@@ -12,7 +12,8 @@ faster-whisper (CUDA).
 
 - Linux, Python 3.11+, NVIDIA GPU recommended (Whisper + big models)
 - [Ollama](https://ollama.com) running locally (`ollama serve`)
-- `ffmpeg` (`sudo apt install ffmpeg`) for audio/video
+- `ffmpeg` (`sudo apt install ffmpeg`) for audio/video. `deep` stops before touching
+  any file while audio/video is queued and ffmpeg or faster-whisper is missing.
 - Models (pulled on demand by `init`): `qwen3:30b-a3b` (agent),
   `qwen2.5vl:32b` (vision), `nomic-embed-text` (embeddings).
   Whisper `large-v3` weights are downloaded by faster-whisper on first use.
@@ -53,6 +54,7 @@ file-index browse            # local web UI: gallery + captions, search, control
 file-index exclude PATTERN   # dir, file, or glob: out of index + future scans (disk untouched)
 file-index reindex           # re-extract stages whose extractor or model changed
 file-index purge             # erase indexed data of removed/excluded files for good
+file-index retry             # re-queue tier-2 items that ended failed (--path/--error/--kind)
 file-index status            # queue stats, per-type counts, failures
 file-index watch             # incremental watcher (or install the systemd unit)
 ```
@@ -65,6 +67,14 @@ browser video previews (the same cache `browse` warms in the background — see
 [Configuration](#configuration)), CPU-only work that is likewise ctrl-c safe
 and resumable. Re-running `scan` with no changes is
 near-instant (size+mtime short-circuit, content-hash verification on change).
+
+If Ollama is unreachable, `deep` does not burn a file's retries: the file is
+parked with a growing delay (30 s doubling up to an hour) and the run stops
+after three outages in a row, exiting 1 with the reason. A missing Whisper
+install stops the run before any file is touched. Nothing is marked `failed`
+by an outage; `file-index retry --waiting` releases parked files now, and
+`file-index retry` re-queues files that did end `failed`, resuming each at the
+stage its stored results allow.
 
 `deep` overlaps CPU and GPU work: while the GPU runs the current file's models,
 background threads prepare the next files (image transcode/downscale, video
