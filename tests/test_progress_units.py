@@ -89,5 +89,5 @@ def test_progress_total_never_grows_across_deferrals(tmp_env, monkeypatch):
     dones = [d for d, _ in seen]
     assert dones == sorted(dones)
     # result counts whole files, and everything drained
-    assert result == {"done": 3, "failed": 0}
+    assert result == {"done": 3, "failed": 0, "stopped": None}
     assert worker.pending_units() == 0

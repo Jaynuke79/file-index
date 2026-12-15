@@ -13,11 +13,24 @@ import logging
 import threading
 from pathlib import Path
 
+from ..failures import RunStop
 from ..util import format_ts
 
 log = logging.getLogger("file_index.extractors.audio")
 
 VERSION = "whisper-large-v3-1.0"
+
+
+FASTER_WHISPER_MISSING = (
+    "faster-whisper is not installed in this environment "
+    "(`pip install faster-whisper`); transcription cannot run."
+)
+
+
+class TranscriberUnavailable(RunStop):
+    """Transcription cannot run at all (faster-whisper or ffmpeg missing, the
+    Whisper model cannot load), so every audio and video file would fail."""
+
 
 _models: dict[tuple, object] = {}
 _models_lock = threading.Lock()
@@ -28,21 +41,26 @@ def _get_model(name: str, device: str, compute_type: str, num_workers: int = 1):
     with _models_lock:
         model = _models.get(key)
         if model is None:
-            from faster_whisper import WhisperModel
+            try:
+                from faster_whisper import WhisperModel
+            except ImportError as e:
+                raise TranscriberUnavailable(FASTER_WHISPER_MISSING) from e
 
             log.info("loading faster-whisper %s on %s (%s)", name, device, compute_type)
             try:
-                model = WhisperModel(
-                    name, device=device, compute_type=compute_type, num_workers=num_workers
-                )
-            except Exception as e:  # fall back to CPU if CUDA is broken
-                if device != "cpu":
+                try:
+                    model = WhisperModel(
+                        name, device=device, compute_type=compute_type, num_workers=num_workers
+                    )
+                except Exception as e:  # fall back to CPU if CUDA is broken
+                    if device == "cpu":
+                        raise
                     log.warning("whisper on %s failed (%s); falling back to cpu int8", device, e)
                     model = WhisperModel(
                         name, device="cpu", compute_type="int8", num_workers=num_workers
                     )
-                else:
-                    raise
+            except Exception as e:
+                raise TranscriberUnavailable(f"could not load whisper model '{name}': {e}") from e
             # A fallback is cached under the requested key on purpose: repeated
             # requests for the broken device reuse it instead of retrying CUDA.
             _models[key] = model

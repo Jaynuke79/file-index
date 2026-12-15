@@ -5,7 +5,9 @@ so kill/restart resumes exactly where it left off).
 
 from __future__ import annotations
 
+import importlib.util
 import logging
+import random
 import tempfile
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -13,11 +15,13 @@ from pathlib import Path
 
 from .config import Config
 from .embed import Embedder, chunk_segments, chunk_text
+from .extractors import audio as audio_ex
 from .extractors import image as image_ex
 from .extractors import office as office_ex
 from .extractors import pdf as pdf_ex
 from .extractors import text as text_ex
-from .index import PENDING_SUMMARY, PENDING_TRANSCRIPT, Index
+from .failures import FileRefused, RunStop, Transient, classify
+from .index import PENDING_DEEP, PENDING_SUMMARY, PENDING_TRANSCRIPT, Index
 from .ollama_client import OllamaClient
 from .util import format_ts, strip_think
 
@@ -27,7 +31,20 @@ log = logging.getLogger("file_index.queue")
 TRANSCRIPT_STAGE = {"audio": "whisper", "video": "video_transcript"}
 SUMMARY_STAGE = {"audio": "audio_summary", "video": "video_summary"}
 
+OUTAGE_BASE_DELAY_S = 30
+OUTAGE_MAX_DELAY_S = 3600
+OUTAGE_JITTER = 0.2
+BREAKER_THRESHOLD = 3
+OUTAGE_GIVE_UP = 5
+
 AUDIO_SUMMARY_PROMPT = "Summarize this audio transcript in a short paragraph. /no_think\n\n"
+
+
+def _outage_delay(outage_count: int, retry_after: float | None) -> float:
+    """Seconds to park an item after its `outage_count`-th outage deferral."""
+    base = min(OUTAGE_MAX_DELAY_S, OUTAGE_BASE_DELAY_S * 2**outage_count)
+    delay = base * random.uniform(1 - OUTAGE_JITTER, 1 + OUTAGE_JITTER)
+    return max(delay, retry_after or 0.0)
 
 
 def _item_kind(item) -> str:
@@ -167,6 +184,77 @@ class Tier2Worker:
         self.index = index
         self.client = client or OllamaClient(config.models.ollama_url)
         self.embedder = Embedder(config, self.client)
+        self._consecutive_transient = 0
+        self._ollama_calls_ok = 0
+
+    def _ollama_ok(self) -> None:
+        """A model call returned: only this resets the outage breaker, so work
+        that never touches Ollama (Whisper) cannot hide an outage."""
+        self._consecutive_transient = 0
+        self._ollama_calls_ok += 1
+
+    def _transcription_blocked(self) -> str | None:
+        """Why audio/video queued for transcription cannot be processed at all
+        (faster-whisper missing), or None."""
+        try:
+            installed = importlib.util.find_spec("faster_whisper") is not None
+        except ValueError:
+            installed = True
+        except ImportError:
+            installed = False
+        if installed:
+            return None
+        n = self.index.db.execute(
+            "SELECT COUNT(*) n FROM queue q JOIN files f ON f.id=q.file_id "
+            "WHERE q.tier=2 AND f.deleted=0 AND q.status IN (?, ?) "
+            "AND COALESCE(NULLIF(q.kind, ''), f.kind) IN ('audio', 'video')",
+            (PENDING_DEEP, PENDING_TRANSCRIPT),
+        ).fetchone()["n"]
+        if not n:
+            return None
+        return f"{audio_ex.FASTER_WHISPER_MISSING} {n} audio/video file(s) are blocked."
+
+    def _record_failure(
+        self, item, exc: BaseException, retry_status: str | None = None
+    ) -> tuple[int, RunStop | None]:
+        """Apply the local-backend policy to one failed item. Returns
+        (1 if the item is now permanently failed else 0, the RunStop the run
+        must stop on, if any). A RunStop leaves the item untouched."""
+        failure = classify(exc)
+        if isinstance(failure, RunStop):
+            log.error("stopping the run: %s", failure.reason)
+            return 0, failure
+        if (
+            isinstance(failure, Transient)
+            and item["outage_count"] >= OUTAGE_GIVE_UP
+            and self._ollama_calls_ok > 0
+        ):
+            failure = FileRefused(
+                f"{failure} (timed out {item['outage_count'] + 1} times while the model was healthy)"
+            )
+        if isinstance(failure, Transient):
+            return 0, self._defer(item, failure, retry_status or PENDING_DEEP)
+        log.warning("tier2 failed on %s: %s", item["path"], failure, exc_info=exc)
+        self.index.mark_failed(
+            item["id"], str(failure), self.config.limits.max_retries, retry_status=retry_status
+        )
+        row = self.index.db.execute("SELECT status FROM queue WHERE id=?", (item["id"],)).fetchone()
+        self.index.commit()
+        if row and row["status"] == "failed":
+            self.index.set_tier_status(item["file_id"], 2, "failed")
+            self.index.commit()
+            return 1, None
+        return 0, None
+
+    def _defer(self, item, failure: Transient, status: str) -> RunStop | None:
+        delay = _outage_delay(item["outage_count"], failure.retry_after)
+        log.warning("model unavailable on %s, retrying in %.0fs: %s", item["path"], delay, failure)
+        self.index.defer(item["id"], f"transient: {failure}", delay, status)
+        self.index.commit()
+        self._consecutive_transient += 1
+        if self._consecutive_transient >= BREAKER_THRESHOLD:
+            return RunStop(f"model unreachable: {failure}")
+        return None
 
     def _version(self, stage: str) -> str:
         """Version to stamp on a stage written now — includes the configured
@@ -216,11 +304,17 @@ class Tier2Worker:
 
     def run(self, progress_cb=None, stop_check=None) -> dict:
         self.client.require()
+        self._consecutive_transient = 0
+        self._ollama_calls_ok = 0
+        blocked = self._transcription_blocked()
+        if blocked:
+            return {"done": 0, "failed": 0, "stopped": blocked}
         # Pin models in VRAM for the whole run: a long CPU stretch (Whisper,
         # scene detection) must not let Ollama idle-evict a ~20 GB model.
         # The CLI unloads everything when the run ends.
         self.client.keep_alive = -1
         done = failed = 0  # files fully processed / permanently failed
+        stopped: str | None = None
         priority = list(self.config.deep.priority)
         if "pdf_scan" not in priority:
             priority.insert(0, "pdf_scan")
@@ -242,7 +336,11 @@ class Tier2Worker:
             while True:
                 if stop_check and stop_check():
                     break
-                self._drain_transcripts(in_flight, wait=False)
+                drain_failed, run_stop = self._drain_transcripts(in_flight, wait=False)
+                failed += drain_failed
+                if run_stop:
+                    stopped = run_stop.reason
+                    break
                 self._pump_transcripts(transcriber, in_flight)
                 item = self.index.next_pending(
                     tier=2, kind_priority=priority, newest_first=self.config.deep.newest_first
@@ -250,7 +348,11 @@ class Tier2Worker:
                 if item is None:
                     # Captions are done; wait out the remaining transcriptions.
                     if in_flight:
-                        self._drain_transcripts(in_flight, wait=True)
+                        drain_failed, run_stop = self._drain_transcripts(in_flight, wait=True)
+                        failed += drain_failed
+                        if run_stop:
+                            stopped = run_stop.reason
+                            break
                         continue
                     break
                 if executor:
@@ -260,6 +362,7 @@ class Tier2Worker:
                 prep = self._take_prep(prefetched, item["id"])
                 path = Path(item["path"])
                 self._report_progress(progress_cb, path, total_units, start_time)
+                run_stop = None
                 try:
                     outcome = self._process(item, path, prep)
                     if outcome == "defer_transcript":
@@ -278,21 +381,16 @@ class Tier2Worker:
                     )
                     self.index.mark_deleted(item["file_id"])
                     failed += 1
-                except Exception as e:
-                    log.exception("tier2 failed on %s", path)
-                    self.index.mark_failed(
-                        item["id"], f"{type(e).__name__}: {e}", self.config.limits.max_retries
-                    )
-                    row = self.index.db.execute(
-                        "SELECT status FROM queue WHERE id=?", (item["id"],)
-                    ).fetchone()
-                    if row and row["status"] == "failed":
-                        self.index.set_tier_status(item["file_id"], 2, "failed")
-                        failed += 1
+                except Exception as e:  # noqa: BLE001 — classified by the dispatcher
+                    item_failed, run_stop = self._record_failure(item, e)
+                    failed += item_failed
                 finally:
                     if prep and prep.get("tmpdir"):
                         prep["tmpdir"].cleanup()
                 self.index.commit()  # checkpoint after every file
+                if run_stop:
+                    stopped = run_stop.reason
+                    break
         finally:
             if executor:
                 executor.shutdown(wait=False, cancel_futures=True)
@@ -309,13 +407,20 @@ class Tier2Worker:
                 for qid in [q for q, (f, _) in in_flight.items() if f.cancelled()]:
                     in_flight.pop(qid)
                 if in_flight:
-                    self._drain_transcripts(in_flight, wait=True)
+                    drain_failed, run_stop = self._drain_transcripts(in_flight, wait=True)
+                    failed += drain_failed
+                    if run_stop and stopped is None:
+                        stopped = run_stop.reason
         # All vision work is done — summarize every deferred video with the
         # agent model loaded once, instead of swapping models per video.
-        s_done, s_failed = self._summary_sweep(progress_cb, stop_check, total_units, start_time)
-        done += s_done
-        failed += s_failed
-        return {"done": done, "failed": failed}
+        if stopped is None:
+            s_done, s_failed, sweep_stop = self._summary_sweep(
+                progress_cb, stop_check, total_units, start_time
+            )
+            done += s_done
+            failed += s_failed
+            stopped = sweep_stop.reason if sweep_stop else None
+        return {"done": done, "failed": failed, "stopped": stopped}
 
     def _pump_transcripts(
         self,
@@ -331,7 +436,6 @@ class Tier2Worker:
         (pinned) vision model into partial CPU offload, slowing every caption
         ~30x. The configured device still applies to inline transcription.
         """
-        from .extractors import audio as audio_ex
         from .extractors import video as video_ex
 
         workers = max(1, self.config.deep.transcript_workers)
@@ -363,32 +467,40 @@ class Tier2Worker:
             )
             in_flight[it["id"]] = (fut, it)
 
-    def _drain_transcripts(self, in_flight: dict[int, tuple[Future, dict]], wait: bool) -> None:
+    def _drain_transcripts(
+        self, in_flight: dict[int, tuple[Future, dict]], wait: bool
+    ) -> tuple[int, RunStop | None]:
         """Store finished transcriptions and advance their queue items to
-        pending_summary. With wait=True, block until at least one finishes."""
+        pending_summary. With wait=True, block until at least one finishes.
+        Every finished future is handled even after a RunStop, so no finished
+        transcript is lost; returns (items permanently failed, first RunStop)."""
         if not in_flight:
-            return
+            return 0, None
         if wait:
             from concurrent.futures import FIRST_COMPLETED
             from concurrent.futures import wait as futures_wait
 
             futures_wait([f for f, _ in in_flight.values()], return_when=FIRST_COMPLETED)
+        failed = 0
+        first_stop: RunStop | None = None
         for qid in [q for q, (f, _) in in_flight.items() if f.done() and not f.cancelled()]:
             fut, item = in_flight.pop(qid)
-            path = Path(item["path"])
             try:
                 transcript = fut.result()
-            except Exception as e:  # noqa: BLE001 — a lost transcript is not fatal
-                log.warning("whisper failed for %s: %s", path, e)
-                transcript = None
+            except Exception as e:  # noqa: BLE001 — classified by the dispatcher
+                item_failed, run_stop = self._record_failure(
+                    item, e, retry_status=PENDING_TRANSCRIPT
+                )
+                failed += item_failed
+                first_stop = first_stop or run_stop
+                continue
             if transcript and transcript["segments"]:
                 self._store_transcript(item["file_id"], transcript, _item_kind(item))
             self.index.set_queue_status(qid, PENDING_SUMMARY)
             self.index.commit()
+        return failed, first_stop
 
     def _store_transcript(self, file_id: int, t: dict, kind: str = "video") -> None:
-        from .extractors import audio as audio_ex
-
         stage = TRANSCRIPT_STAGE[kind]
         tcid = self.index.store_content(
             file_id,
@@ -402,19 +514,21 @@ class Tier2Worker:
 
     def _summary_sweep(
         self, progress_cb, stop_check, total_units: int, start_time: float
-    ) -> tuple[int, int]:
+    ) -> tuple[int, int, RunStop | None]:
         """Summarize every pending_summary item. Generation (pure model calls)
         runs on `deep.summary_workers` threads; all DB reads/writes stay on
-        this thread, matching the transcript machinery."""
+        this thread, matching the transcript machinery. After a RunStop it
+        submits nothing more but stores every summary already generated."""
         from concurrent.futures import FIRST_COMPLETED
         from concurrent.futures import wait as futures_wait
 
         done = failed = 0
+        sweep_stop: RunStop | None = None
         workers = max(1, self.config.deep.summary_workers)
         in_flight: dict[int, tuple[Future, dict, str]] = {}
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="summary") as pool:
             while True:
-                stopping = bool(stop_check and stop_check())
+                stopping = bool((stop_check and stop_check()) or sweep_stop)
                 if not stopping:
                     rows = self.index.peek_pending(
                         tier=2,
@@ -431,7 +545,13 @@ class Tier2Worker:
                         try:
                             ki = self._summary_inputs(it, path)
                         except Exception as e:  # noqa: BLE001 — never let one file kill the sweep
-                            failed += self._summary_failed(it, e)
+                            item_failed, run_stop = self._record_failure(
+                                it, e, retry_status=PENDING_SUMMARY
+                            )
+                            failed += item_failed
+                            sweep_stop = sweep_stop or run_stop
+                            if sweep_stop:
+                                break
                             continue
                         if ki is None:  # silence / no speech: nothing to summarize
                             self.index.mark_done(it["id"])
@@ -450,31 +570,20 @@ class Tier2Worker:
                     path = Path(item["path"])
                     self._report_progress(progress_cb, path, total_units, start_time)
                     try:
-                        self._store_summary(item["file_id"], kind, fut.result())
+                        summary = fut.result()
+                        self._ollama_ok()
+                        self._store_summary(item["file_id"], kind, summary)
                         self.index.mark_done(qid)
                         self.index.set_tier_status(item["file_id"], 2, "done")
                         done += 1
                     except Exception as e:  # noqa: BLE001 — never let one file kill the sweep
-                        failed += self._summary_failed(item, e)
+                        item_failed, run_stop = self._record_failure(
+                            item, e, retry_status=PENDING_SUMMARY
+                        )
+                        failed += item_failed
+                        sweep_stop = sweep_stop or run_stop
                     self.index.commit()  # checkpoint after every summary
-        return done, failed
-
-    def _summary_failed(self, item, e: Exception) -> int:
-        """Record a sweep failure; returns 1 when the item is permanently
-        failed (retries exhausted), else 0 (it went back to pending_summary)."""
-        log.exception("deferred summary failed on %s", item["path"])
-        self.index.mark_failed(
-            item["id"],
-            f"{type(e).__name__}: {e}",
-            self.config.limits.max_retries,
-            retry_status=PENDING_SUMMARY,
-        )
-        row = self.index.db.execute("SELECT status FROM queue WHERE id=?", (item["id"],)).fetchone()
-        self.index.commit()
-        if row and row["status"] == "failed":
-            self.index.set_tier_status(item["file_id"], 2, "failed")
-            return 1
-        return 0
+        return done, failed, sweep_stop
 
     def _summarize_deferred(self, item, path: Path) -> None:
         """Generate + store the summary for a file whose captions/transcript
@@ -617,6 +726,7 @@ class Tier2Worker:
             path,
             prepared=prep.get("vlm_path") if prep else None,
         )
+        self._ollama_ok()
         if degraded:
             self.index.store_content(
                 item["file_id"], "vlm_image", self._version("vlm_image"), raw, degraded=True
@@ -689,6 +799,7 @@ class Tier2Worker:
                 data, raw, _degraded = image_ex.analyze_image(
                     self.client, self.config.models.vision, img
                 )
+                self._ollama_ok()
                 text = image_ex.vlm_body_text(data) if data else raw
                 parts.append(f"[page {pno + 1}]\n{text}")
         body = "\n\n".join(parts)
@@ -707,8 +818,6 @@ class Tier2Worker:
         critical path at all: transcription happens on the background CPU
         thread and the summary in the end-of-run sweep, so neither Whisper nor
         the agent model ever competes with the pinned vision model."""
-        from .extractors import audio as audio_ex
-
         if self.config.deep.defer_video_summaries:
             return "defer_transcript"
 
@@ -740,6 +849,7 @@ class Tier2Worker:
                     "Summarize this audio transcript in a short paragraph. /no_think\n\n"
                     + result["text"][:30000],
                 ).strip()
+                self._ollama_ok()
                 summary = strip_think(summary)
                 if summary:
                     scid = self.index.store_content(
@@ -781,6 +891,8 @@ class Tier2Worker:
             caption_workers=self.config.deep.video_caption_workers,
         )
         file_id = item["file_id"]
+        if result["summary"] or any(s["captions"] for s in result["scenes"]):
+            self._ollama_ok()
 
         # per-scene captions: body is the timestamped caption text, chunks carry
         # timestamp ranges so search hits resolve to a moment in the video
@@ -812,6 +924,8 @@ class Tier2Worker:
 
         if result["transcript"] and result["transcript"]["segments"]:
             self._store_transcript(file_id, result["transcript"])
+        if result.get("transcript_error") is not None:
+            return "defer_transcript"
 
         summary = strip_think(result["summary"])
         if summary:

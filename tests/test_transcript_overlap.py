@@ -63,7 +63,7 @@ def test_transcription_runs_in_background_and_stores(tmp_env, monkeypatch):
 
     worker = Tier2Worker(cfg, index, client=FakeOllama())
     result = worker.run()
-    assert result == {"done": 3, "failed": 0}
+    assert result == {"done": 3, "failed": 0, "stopped": None}
     # background whisper must never take VRAM from the pinned vision model
     assert devices and all(d == "cpu" for d in devices)
     for fid in fids:
@@ -103,7 +103,7 @@ def test_resume_from_pending_transcript(tmp_env, monkeypatch):
     )
 
 
-def test_whisper_failure_is_not_fatal(tmp_env, monkeypatch):
+def test_whisper_failure_is_not_a_silent_success(tmp_env, monkeypatch):
     cfg, index, root = tmp_env
     fid, _ = enqueue_video(index, root, "clip.mp4")
     index.store_content(fid, "video_scenes", "video-1.0", "[00:00 - 00:05] a dog")
@@ -117,10 +117,12 @@ def test_whisper_failure_is_not_fatal(tmp_env, monkeypatch):
 
     worker = Tier2Worker(cfg, index, client=FakeOllama())
     result = worker.run()
-    assert result["failed"] == 0
-    # no transcript, but the summary still happened from the captions
+    assert result["failed"] == 1
+    status = index.db.execute("SELECT status, error FROM queue WHERE file_id=?", (fid,)).fetchone()
+    assert status["status"] == "failed"
+    assert "whisper exploded" in status["error"]
     assert not index.get_content(fid, "video_transcript")
-    assert index.get_content(fid, "video_summary")
+    assert not index.get_content(fid, "video_summary")
 
 
 def test_sample_scenes_even_spread():
