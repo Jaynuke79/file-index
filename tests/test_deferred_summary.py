@@ -85,7 +85,7 @@ def test_resume_pending_summary_from_previous_run(tmp_env):
 
     summary = index.get_content(fid, "video_summary")
     assert summary and summary[0]["body"] == "generated summary text"
-    prompt = [c for c in client.calls if c["model"] == "qwen3:30b-a3b"][0]["prompt"]
+    prompt = next(c for c in client.calls if c["model"] == "qwen3:30b-a3b")["prompt"]
     assert "two people talking" in prompt and "hello there" in prompt
     # vision model was never touched
     assert all(c["model"] == "qwen3:30b-a3b" for c in client.calls)
