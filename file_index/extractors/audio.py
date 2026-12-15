@@ -35,7 +35,7 @@ def _get_model(name: str, device: str, compute_type: str, num_workers: int = 1):
                 model = WhisperModel(
                     name, device=device, compute_type=compute_type, num_workers=num_workers
                 )
-            except Exception as e:  # noqa: BLE001 — fall back to CPU if CUDA is broken
+            except Exception as e:
                 if device != "cpu":
                     log.warning("whisper on %s failed (%s); falling back to cpu int8", device, e)
                     model = WhisperModel(

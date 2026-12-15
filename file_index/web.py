@@ -254,7 +254,7 @@ def prune_thumbs(thumb_dir: Path, live_keys: set[str]) -> int:
             try:
                 p.unlink()
                 removed += 1
-            except OSError as e:  # noqa: PERF203 — best-effort cache cleanup
+            except OSError as e:
                 log.debug("could not remove stale thumb %s: %s", p, e)
     return removed
 
@@ -271,7 +271,7 @@ def prune_previews(preview_dir: Path, live_keys: set[str]) -> int:
             try:
                 p.unlink()
                 removed += 1
-            except OSError as e:  # noqa: PERF203 — best-effort cache cleanup
+            except OSError as e:
                 log.debug("could not remove stale preview %s: %s", p, e)
     return removed
 
@@ -658,19 +658,19 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routing --
 
-    def do_GET(self) -> None:  # noqa: N802 — http.server API
+    def do_GET(self) -> None:
         try:
             self._route()
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception as e:  # noqa: BLE001 — keep the server alive
+        except Exception as e:
             log.exception("request failed: %s", self.path)
             try:
                 self._error(500, str(e))
             except OSError:
                 pass
 
-    def do_POST(self) -> None:  # noqa: N802 — http.server API
+    def do_POST(self) -> None:
         from .control import SettingsError
         from .jobs import JobError
 
@@ -690,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except (SettingsError, JobError, ValueError) as e:
             self._error(400, str(e))
-        except Exception as e:  # noqa: BLE001 — keep the server alive
+        except Exception as e:
             log.exception("write request failed: %s", self.path)
             try:
                 self._error(500, str(e))

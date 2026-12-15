@@ -76,7 +76,7 @@ class Tier1Worker:
                 )
                 self.index.mark_deleted(item["file_id"])
                 failed += 1
-            except Exception as e:  # noqa: BLE001 — never let one file kill the run
+            except Exception as e:
                 log.exception("tier1 failed on %s", path)
                 self.index.mark_failed(
                     item["id"], f"{type(e).__name__}: {e}", self.config.limits.max_retries
@@ -278,7 +278,7 @@ class Tier2Worker:
                     )
                     self.index.mark_deleted(item["file_id"])
                     failed += 1
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     log.exception("tier2 failed on %s", path)
                     self.index.mark_failed(
                         item["id"], f"{type(e).__name__}: {e}", self.config.limits.max_retries

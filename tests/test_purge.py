@@ -26,7 +26,7 @@ def _indexed(index, path, fid_hash, mtime=1000.0, body="secret tax return 2024")
 
 
 def _counts(index):
-    q = lambda sql: index.db.execute(sql).fetchone()[0]  # noqa: E731
+    q = lambda sql: index.db.execute(sql).fetchone()[0]
     return {
         "files": q("SELECT count(*) FROM files"),
         "content": q("SELECT count(*) FROM content"),
