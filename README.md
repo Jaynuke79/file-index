@@ -234,8 +234,8 @@ agent CLI ← search/organize tools ← index
 ```
 
 178 tests, no GPU or network required — models and Whisper are mocked, and the
-handful of tests that need real ffmpeg generate their own clips and skip when it
-is absent.
+7 tests that need real ffmpeg generate their own clips and skip when it is
+absent (171 pass and 7 skip without it).
 
 - **Indexing**: crawler incremental logic (unchanged/modified/moved/deleted,
   excludes, symlinks), chunking, queue kill/resume, tier-2 priority ordering,
