@@ -199,16 +199,18 @@ def previews(tmp_env):
         str(heic_path), "h1", heic_path.stat().st_size, 100.0, "image/heic", "image"
     )
 
-    mov_path = root / "clip.mov"
-    subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
-         "-i", "testsrc=size=64x48:rate=10:duration=1",
-         "-pix_fmt", "yuv420p", str(mov_path)],
-        check=True, capture_output=True, timeout=120,
-    )
-    fid_mov = index.upsert_file(
-        str(mov_path), "h2", mov_path.stat().st_size, 200.0, "video/quicktime", "video"
-    )
+    fid_mov = None
+    if shutil.which("ffmpeg"):
+        mov_path = root / "clip.mov"
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+             "-i", "testsrc=size=64x48:rate=10:duration=1",
+             "-pix_fmt", "yuv420p", str(mov_path)],
+            check=True, capture_output=True, timeout=120,
+        )
+        fid_mov = index.upsert_file(
+            str(mov_path), "h2", mov_path.stat().st_size, 200.0, "video/quicktime", "video"
+        )
 
     index.commit()
     srv = make_server(cfg, host="127.0.0.1", port=0)
