@@ -542,3 +542,178 @@ def test_concurrent_starts_launch_one_job(monkeypatch):
         t.join(5)
     assert len(launches) == 1
     assert sum(isinstance(r, JobError) for r in results) == 1
+
+
+# ---------- POST bodies the server cannot read are refused ----------
+
+_LIMITS_BODY = json.dumps({"values": {"max_retries": 7}}).encode()
+
+
+def _framings(body: bytes) -> dict[str, bytes]:
+    n = len(body)
+    digits = str(n)
+    chunked = b"%x\r\n" % n + body + b"\r\n0\r\n\r\n"
+    return {
+        "chunked": b"Transfer-Encoding: chunked\r\n\r\n" + chunked,
+        "chunked-with-length": b"Transfer-Encoding: chunked\r\nContent-Length: %d\r\n\r\n" % n
+        + body,
+        "zero-then-n": b"Content-Length: 0\r\nContent-Length: %d\r\n\r\n" % n + body,
+        "n-twice": b"Content-Length: %d\r\nContent-Length: %d\r\n\r\n" % (n, n) + body,
+        "negative": b"Content-Length: -5\r\n\r\n" + body,
+        "plus-sign": b"Content-Length: +%d\r\n\r\n" % n + body,
+        "underscore": f"Content-Length: {digits[0]}_{digits[1:]}\r\n\r\n".encode() + body,
+        "trailing-space": b"Content-Length: %d \r\n\r\n" % n + body,
+        "non-ascii-digits": "Content-Length: ３０\r\n\r\n".encode() + body,
+    }
+
+
+def _raw_post(port: int, token: str, path: str, rest: bytes) -> tuple[int, dict, dict]:
+    from rawhttp import connect, read_response
+
+    head = (
+        b"POST " + path.encode() + b" HTTP/1.1\r\n"
+        b"Host: 127.0.0.1:%d\r\n"
+        % port
+        + b"X-CSRF-Token: "
+        + token.encode()
+        + b"\r\nContent-Type: application/json\r\n"
+    )
+    with connect(port) as sock:
+        sock.sendall(head + rest)
+        status, headers, body, _leftover = read_response(sock)
+    return status, headers, json.loads(body)
+
+
+def test_well_framed_settings_post_applies(server):
+    base, handler, cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    rest = b"Content-Length: %d\r\n\r\n" % len(_LIMITS_BODY) + _LIMITS_BODY
+    status, _headers, body = _raw_post(port, handler.csrf_token, "/api/settings/limits", rest)
+    assert status == 200, body
+    assert load_config(cfg.config_path).limits.max_retries == 7
+
+
+@pytest.mark.parametrize("framing", sorted(_framings(b"").keys()))
+def test_unreadable_post_body_is_400_and_changes_nothing(server, framing):
+    base, handler, cfg = server
+    cfg.save()
+    before = cfg.config_path.read_bytes()
+    port = int(base.rsplit(":", 1)[1])
+    rest = _framings(_LIMITS_BODY)[framing]
+    status, headers, body = _raw_post(port, handler.csrf_token, "/api/settings/limits", rest)
+    assert status == 400, body
+    assert headers.get("connection") == ["close"]
+    assert cfg.config_path.read_bytes() == before
+
+
+def test_chunked_job_stop_is_refused(server):
+    base, handler, _cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    calls = []
+
+    class Stopped:
+        def summary(self):
+            return {"id": 1}
+
+    class FakeRunner:
+        def stop(self, job_id, force=False):
+            calls.append((job_id, force))
+            return Stopped()
+
+    handler.jobs = FakeRunner()
+    rest = _framings(b'{"force": true}')["chunked"]
+    status, _headers, body = _raw_post(port, handler.csrf_token, "/api/jobs/1/stop", rest)
+    assert status == 400, body
+    assert calls == []
+
+
+@pytest.mark.parametrize("order", ["allowed-first", "foreign-first", "allowed-twice"])
+def test_duplicate_host_header_refuses_post(server, order):
+    from rawhttp import connect, read_response
+
+    base, handler, _cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    allowed = b"Host: 127.0.0.1:%d\r\n" % port
+    foreign = b"Host: evil.example\r\n"
+    hosts = {
+        "allowed-first": allowed + foreign,
+        "foreign-first": foreign + allowed,
+        "allowed-twice": allowed + allowed,
+    }[order]
+    request = (
+        b"POST /api/prewarm/stop HTTP/1.1\r\n"
+        + hosts
+        + b"X-CSRF-Token: "
+        + handler.csrf_token.encode()
+        + b"\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    )
+    with connect(port) as sock:
+        sock.sendall(request)
+        status, _headers, _body, _leftover = read_response(sock)
+    assert status == 403
+    assert not handler.prewarm_stop.is_set()
+
+
+# ---------- job runner failure paths ----------
+
+
+def test_pump_thread_failure_leaves_no_running_job(monkeypatch):
+    import subprocess
+
+    from file_index import jobs as jobs_mod
+
+    real_popen = subprocess.Popen
+    procs = []
+
+    def popen(*a, **k):
+        proc = real_popen(*a, **k)
+        procs.append(proc)
+        return proc
+
+    pump_fails = {"on": True}
+    real_thread_start = threading.Thread.start
+
+    def thread_start(self):
+        if pump_fails["on"] and self.name.startswith("job-"):
+            raise RuntimeError("can't start new thread")
+        return real_thread_start(self)
+
+    monkeypatch.setattr(jobs_mod, "_cli_argv", lambda args: ["sleep", "30"])
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", popen)
+    monkeypatch.setattr(threading.Thread, "start", thread_start)
+    runner = JobRunner()
+    try:
+        with pytest.raises(JobError, match="could not start scan"):
+            runner.start("scan")
+        assert runner.active() is None
+        [job] = runner.list()
+        assert job["running"] is False
+        assert job["returncode"] == -1
+        assert procs[0].wait(timeout=5) is not None
+
+        pump_fails["on"] = False
+        monkeypatch.setattr(jobs_mod, "_cli_argv", lambda args: ["echo", *args])
+        assert runner.start("scan").name == "scan"
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def test_start_after_shutdown_is_refused(monkeypatch):
+    from file_index import jobs as jobs_mod
+
+    calls = []
+
+    def popen(*a, **k):
+        calls.append(a)
+        raise OSError("must not launch")
+
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", popen)
+    runner = JobRunner()
+    runner.shutdown()
+    with pytest.raises(JobError, match="shutting down"):
+        runner.start("scan")
+    assert calls == []
+    assert runner.list() == []

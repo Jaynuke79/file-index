@@ -10,6 +10,7 @@ Output is kept in a bounded ring buffer per job; the UI polls for the tail.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -90,6 +91,7 @@ class JobRunner:
         # Held from the busy check until the job is registered, so two
         # simultaneous starts cannot both pass the check during a slow launch.
         self._start_lock = threading.Lock()
+        self._shut_down = False
 
     # ---------- queries ----------
 
@@ -116,6 +118,8 @@ class JobRunner:
             raise JobError(f"unknown job {name!r}")
         argv = _cli_argv(RUNNABLE[name])
         with self._start_lock:
+            if self._shut_down:
+                raise JobError("browse is shutting down; no new jobs")
             if EXCLUSIVE and (busy := self.active()):
                 raise JobError(f"{busy.name} is already running — stop it before starting another")
             started_at = time.time()
@@ -136,10 +140,30 @@ class JobRunner:
                 job = Job(id=self._next_id, name=name, argv=argv, started_at=started_at, proc=proc)
                 self._next_id += 1
                 self._jobs[job.id] = job
-        threading.Thread(
+        pump = threading.Thread(
             target=self._pump, args=(job,), name=f"job-{job.id}-{name}", daemon=True
-        ).start()
+        )
+        try:
+            pump.start()
+        except Exception as e:
+            self._abandon(job)
+            raise JobError(f"could not start {name}: {e}") from e
         return job
+
+    def _abandon(self, job: Job) -> None:
+        """Kill a launched job whose output pump never started, and mark it
+        finished so it neither runs unsupervised nor blocks later starts."""
+        assert job.proc is not None
+        if job.proc.pid > 0:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(job.proc.pid, signal.SIGKILL)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            job.proc.wait(timeout=5)
+        if job.proc.stdout is not None:
+            job.proc.stdout.close()
+        job.returncode = -1
+        job.finished_at = time.time()
+        job.output.append("— could not start: the output reader failed —")
 
     def _pump(self, job: Job) -> None:
         assert job.proc is not None and job.proc.stdout is not None
@@ -179,10 +203,14 @@ class JobRunner:
         return job
 
     def shutdown(self) -> None:
-        """Best-effort stop of anything still running, for server teardown."""
-        for summary in self.list():
-            if summary["running"]:
-                try:
-                    self.stop(summary["id"])
-                except JobError:
-                    pass
+        """Best-effort stop of anything still running, for server teardown.
+        Holding the start lock waits out a launch already in progress, so its
+        job is stopped here too, and no start succeeds afterwards."""
+        with self._start_lock:
+            self._shut_down = True
+            for summary in self.list():
+                if summary["running"]:
+                    try:
+                        self.stop(summary["id"])
+                    except JobError:
+                        pass

@@ -707,8 +707,10 @@ class Handler(BaseHTTPRequestHandler):
         return lengths not in ([], ["0"])
 
     def _host_ok(self) -> bool:
-        host = (self.headers.get("Host") or "").strip().lower()
-        return host in self.allowed_hosts
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1:
+            return False
+        return hosts[0].strip().lower() in self.allowed_hosts
 
     def _csrf_ok(self) -> bool:
         sent = self.headers.get("X-CSRF-Token", "")
@@ -719,8 +721,20 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0:
+        # http.server cannot decode chunked bodies, and any other doubt about
+        # the length means the body was not read: refusing keeps an unread
+        # body from running the request as if it were empty.
+        if self.headers.get_all("Transfer-Encoding") is not None:
+            raise ValueError("Transfer-Encoding is not supported; send Content-Length")
+        lengths = self.headers.get_all("Content-Length") or []
+        if not lengths:
+            return {}
+        if len(lengths) > 1:
+            raise ValueError("more than one Content-Length header")
+        if not re.fullmatch(r"[0-9]+", lengths[0]):
+            raise ValueError("Content-Length must be a non-negative decimal integer")
+        length = int(lengths[0])
+        if length == 0:
             return {}
         if length > 1 << 20:
             raise ValueError("request body too large")
@@ -1037,8 +1051,8 @@ def make_server(
     handler.allowed_hosts = frozenset(allowed)
     server.daemon_threads = True
     server.url = f"http://{bind.url_host}:{actual_port}/"
-    server.job_runner = handler.jobs  # so serve() can stop jobs on shutdown
-    server.prewarm_stop = handler.prewarm_stop  # so serve() can halt the pre-warmer
+    server.job_runner = handler.jobs  # so run_server() can stop jobs on shutdown
+    server.prewarm_stop = handler.prewarm_stop  # so run_server() can halt the pre-warmer
     if prewarm:
         threading.Thread(
             target=_prewarm_previews,
@@ -1064,13 +1078,24 @@ def serve(
     announce: Callable[[str], None] | None = None,
 ) -> None:
     server = make_server(cfg, host, port, prewarm=prewarm)
-    url = server.url
-    log.info("browse UI listening on %s", url)
-    if announce is not None:
-        announce(url)
-    if open_browser:
-        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+    run_server(server, open_browser=open_browser, announce=announce)
+
+
+def run_server(
+    server: ThreadingHTTPServer,
+    open_browser: bool = True,
+    announce: Callable[[str], None] | None = None,
+) -> None:
+    """Serve a bound server until interrupted. Every step after the bind is
+    inside the try, so a failure anywhere still stops jobs, the pre-warmer
+    and transcodes, and closes the socket."""
     try:
+        url = server.url
+        log.info("browse UI listening on %s", url)
+        if announce is not None:
+            announce(url)
+        if open_browser:
+            threading.Timer(0.3, lambda: webbrowser.open(url)).start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass

@@ -806,14 +806,7 @@ def browse(
         console.print(f"browse UI at [bold]{escape(url)}[/bold] (ctrl-c to stop)")
 
     try:
-        web.serve(
-            cfg,
-            host=host,
-            port=port,
-            open_browser=open_browser,
-            prewarm=prewarm,
-            announce=announce,
-        )
+        server = web.make_server(cfg, host=host, port=port, prewarm=prewarm)
     except web.NonLoopbackBindError as e:
         refuse(e)
     except OSError as e:
@@ -821,6 +814,7 @@ def browse(
             f"could not start browse on {host!r} port {port}: {e}", style="red", markup=False
         )
         raise typer.Exit(1) from None
+    web.run_server(server, open_browser=open_browser, announce=announce)
 
 
 @app.command()
