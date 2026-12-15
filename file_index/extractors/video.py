@@ -69,7 +69,7 @@ def detect_scenes(path: Path, fallback_interval_s: float = 10.0) -> list[tuple[f
 
         scenes = detect(str(path), ContentDetector())
         if scenes:
-            return [(s.get_seconds(), e.get_seconds()) for s, e in scenes]
+            return [(float(s), float(e)) for s, e in scenes]
     except Exception as e:  # noqa: BLE001 — fallback path below
         log.warning("scene detection failed for %s: %s", path, e)
     dur = probe_duration(path)
