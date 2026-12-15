@@ -254,7 +254,7 @@ def prune_thumbs(thumb_dir: Path, live_keys: set[str]) -> int:
             try:
                 p.unlink()
                 removed += 1
-            except OSError as e:  # noqa: PERF203 — best-effort cache cleanup
+            except OSError as e:  # best-effort cache cleanup
                 log.debug("could not remove stale thumb %s: %s", p, e)
     return removed
 
@@ -271,7 +271,7 @@ def prune_previews(preview_dir: Path, live_keys: set[str]) -> int:
             try:
                 p.unlink()
                 removed += 1
-            except OSError as e:  # noqa: PERF203 — best-effort cache cleanup
+            except OSError as e:  # best-effort cache cleanup
                 log.debug("could not remove stale preview %s: %s", p, e)
     return removed
 
@@ -653,24 +653,24 @@ class Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError as e:
             raise ValueError(f"invalid JSON body: {e}") from e
         if not isinstance(data, dict):
-            raise ValueError("expected a JSON object")
+            raise ValueError("expected a JSON object")  # noqa: TRY004 — callers map ValueError to HTTP 400
         return data
 
     # -- routing --
 
-    def do_GET(self) -> None:  # noqa: N802 — http.server API
+    def do_GET(self) -> None:  # http.server API
         try:
             self._route()
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception as e:  # noqa: BLE001 — keep the server alive
+        except Exception as e:  # keep the server alive
             log.exception("request failed: %s", self.path)
             try:
                 self._error(500, str(e))
             except OSError:
                 pass
 
-    def do_POST(self) -> None:  # noqa: N802 — http.server API
+    def do_POST(self) -> None:  # http.server API
         from .control import SettingsError
         from .jobs import JobError
 
@@ -690,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except (SettingsError, JobError, ValueError) as e:
             self._error(400, str(e))
-        except Exception as e:  # noqa: BLE001 — keep the server alive
+        except Exception as e:  # keep the server alive
             log.exception("write request failed: %s", self.path)
             try:
                 self._error(500, str(e))

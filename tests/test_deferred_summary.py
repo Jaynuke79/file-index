@@ -1,8 +1,6 @@
 """Deferred video summaries: captions/transcripts store immediately, the
 summary runs in an end-of-run sweep with the agent model loaded once."""
 
-from pathlib import Path
-
 import file_index.extractors.video as video_ex
 from file_index.config import load_config
 from file_index.queue import Tier2Worker
@@ -87,7 +85,7 @@ def test_resume_pending_summary_from_previous_run(tmp_env):
 
     summary = index.get_content(fid, "video_summary")
     assert summary and summary[0]["body"] == "generated summary text"
-    prompt = [c for c in client.calls if c["model"] == "qwen3:30b-a3b"][0]["prompt"]
+    prompt = next(c for c in client.calls if c["model"] == "qwen3:30b-a3b")["prompt"]
     assert "two people talking" in prompt and "hello there" in prompt
     # vision model was never touched
     assert all(c["model"] == "qwen3:30b-a3b" for c in client.calls)
@@ -155,7 +153,7 @@ def test_neighbor_context_falls_back_to_scene_captions(tmp_env):
 
 
 def test_defer_flag_config_round_trip(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, _index, _root = tmp_env
     cfg.deep.defer_video_summaries = False
     cfg.save(cfg.config_path)
     assert load_config(cfg.config_path).deep.defer_video_summaries is False

@@ -26,7 +26,7 @@ def _indexed(index, path, fid_hash, mtime=1000.0, body="secret tax return 2024")
 
 
 def _counts(index):
-    q = lambda sql: index.db.execute(sql).fetchone()[0]  # noqa: E731
+    q = lambda sql: index.db.execute(sql).fetchone()[0]
     return {
         "files": q("SELECT count(*) FROM files"),
         "content": q("SELECT count(*) FROM content"),
@@ -36,7 +36,7 @@ def _counts(index):
 
 
 def test_purge_erases_soft_deleted_content_everywhere(tmp_env):
-    cfg, index, root = tmp_env
+    _cfg, index, root = tmp_env
     keep = _indexed(index, root / "keep.txt", "h1", body="keep me around")
     drop = _indexed(index, root / "drop.txt", "h2")
     index.mark_deleted(drop)
@@ -61,7 +61,7 @@ def test_purge_erases_soft_deleted_content_everywhere(tmp_env):
 
 
 def test_purge_respects_older_than_cutoff(tmp_env):
-    cfg, index, root = tmp_env
+    _cfg, index, root = tmp_env
     old = _indexed(index, root / "old.txt", "h1")
     recent = _indexed(index, root / "recent.txt", "h2")
     index.mark_deleted(old)
@@ -77,7 +77,7 @@ def test_purge_respects_older_than_cutoff(tmp_env):
 
 
 def test_purge_of_nothing_is_a_noop(tmp_env):
-    cfg, index, root = tmp_env
+    _cfg, index, root = tmp_env
     _indexed(index, root / "a.txt", "h1")
     assert index.purge_deleted() == {"files": 0, "content": 0, "chunks": 0}
     assert _counts(index)["files"] == 1

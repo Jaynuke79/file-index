@@ -18,7 +18,6 @@ from file_index.control import SettingsError
 from file_index.jobs import JobError, JobRunner
 from file_index.web import make_server
 
-
 # ---------- settings layer ----------
 
 
@@ -127,7 +126,6 @@ def test_directory_listing_returns_dirs_only(tmp_path):
 
 def test_job_runs_and_captures_output():
     runner = JobRunner()
-    runner_cmd = {"echo": ["-c", "print('hello from job')"]}
     # exercise the real machinery with a harmless command
     from file_index import jobs as jobs_mod
 
@@ -175,7 +173,7 @@ def test_stop_unknown_job():
 
 @pytest.fixture
 def server(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, index, _root = tmp_env
     index.commit()
     srv = make_server(cfg, host="127.0.0.1", port=0)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -198,7 +196,7 @@ def _req(url, method="GET", body=None, headers=None):
 
 
 def test_post_without_csrf_is_refused(server, tmp_path):
-    base, handler, cfg = server
+    base, _handler, cfg = server
     cfg.save()
     newdir = tmp_path / "new"
     newdir.mkdir()
@@ -213,7 +211,7 @@ def test_post_without_csrf_is_refused(server, tmp_path):
 
 
 def test_prewarm_status_and_stop(server):
-    base, handler, cfg = server
+    base, handler, _cfg = server
 
     status, body = _req(f"{base}/api/prewarm")
     assert status == 200
@@ -259,7 +257,7 @@ def test_post_with_csrf_succeeds(server, tmp_path):
 
 
 def test_page_embeds_the_token_and_writable_flag(server):
-    base, handler, cfg = server
+    base, handler, _cfg = server
     with urllib.request.urlopen(base + "/") as r:
         page = r.read().decode()
     assert handler.csrf_token in page
@@ -268,7 +266,7 @@ def test_page_embeds_the_token_and_writable_flag(server):
 
 
 def test_settings_and_status_endpoints(server):
-    base, handler, cfg = server
+    base, _handler, cfg = server
     status, s = _req(base + "/api/settings")
     assert status == 200
     assert s["writable"] is True
@@ -281,7 +279,7 @@ def test_settings_and_status_endpoints(server):
 
 
 def test_fs_endpoint_lists_directories(server, tmp_path):
-    base, handler, cfg = server
+    base, _handler, _cfg = server
     (tmp_path / "pickme").mkdir()
     status, d = _req(base + "/api/fs?path=" + str(tmp_path))
     assert status == 200
@@ -290,7 +288,7 @@ def test_fs_endpoint_lists_directories(server, tmp_path):
 
 def test_non_loopback_bind_disables_writes(tmp_env, tmp_path):
     """Binding beyond loopback must not hand out config edits or job control."""
-    cfg, index, root = tmp_env
+    cfg, _index, _root = tmp_env
     srv = make_server(cfg, host="0.0.0.0", port=0)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -316,7 +314,7 @@ def test_non_loopback_bind_disables_writes(tmp_env, tmp_path):
 
 
 def test_settings_errors_are_reported_as_400(server):
-    base, handler, cfg = server
+    base, handler, _cfg = server
     status, body = _req(
         f"{base}/api/roots",
         "POST",
@@ -328,7 +326,7 @@ def test_settings_errors_are_reported_as_400(server):
 
 
 def test_unknown_post_route_is_404(server):
-    base, handler, cfg = server
+    base, handler, _cfg = server
     status, _ = _req(
         f"{base}/api/nope",
         "POST",

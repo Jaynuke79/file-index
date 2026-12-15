@@ -76,7 +76,7 @@ class Tier1Worker:
                 )
                 self.index.mark_deleted(item["file_id"])
                 failed += 1
-            except Exception as e:  # noqa: BLE001 — never let one file kill the run
+            except Exception as e:  # never let one file kill the run
                 log.exception("tier1 failed on %s", path)
                 self.index.mark_failed(
                     item["id"], f"{type(e).__name__}: {e}", self.config.limits.max_retries
@@ -278,7 +278,7 @@ class Tier2Worker:
                     )
                     self.index.mark_deleted(item["file_id"])
                     failed += 1
-                except Exception as e:  # noqa: BLE001
+                except Exception as e:
                     log.exception("tier2 failed on %s", path)
                     self.index.mark_failed(
                         item["id"], f"{type(e).__name__}: {e}", self.config.limits.max_retries
@@ -686,7 +686,7 @@ class Tier2Worker:
         with tempfile.TemporaryDirectory(prefix="file-index-pdf-") as tmp:
             for pno in scanned_pages[:50]:  # sanity cap per document
                 img = pdf_ex.rasterize_page(path, pno, Path(tmp) / f"p{pno}.png")
-                data, raw, degraded = image_ex.analyze_image(
+                data, raw, _degraded = image_ex.analyze_image(
                     self.client, self.config.models.vision, img
                 )
                 text = image_ex.vlm_body_text(data) if data else raw
@@ -757,7 +757,6 @@ class Tier2Worker:
                 log.warning("audio summary failed for %s: %s", path, e)
 
     def _process_video(self, item, path: Path, prep: dict | None = None) -> str | None:
-        from .extractors import audio as audio_ex
         from .extractors import video as video_ex
 
         defer = self.config.deep.defer_video_summaries

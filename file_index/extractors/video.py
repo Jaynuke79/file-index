@@ -99,6 +99,7 @@ def probe_duration(path: Path) -> float:
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
         return float(r.stdout.strip())
     except (subprocess.SubprocessError, ValueError, OSError):

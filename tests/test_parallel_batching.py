@@ -5,7 +5,6 @@ moving DB writes off the main thread.
 
 import threading
 import time
-from pathlib import Path
 
 import file_index.extractors.video as video_ex
 from file_index.index import PENDING_SUMMARY

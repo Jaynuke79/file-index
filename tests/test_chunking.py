@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 from file_index.embed import chunk_segments, chunk_text
 
 
@@ -46,7 +48,7 @@ def test_segment_chunking_preserves_timestamps():
         assert c["ts_start"] is not None and c["ts_end"] is not None
         assert c["ts_end"] >= c["ts_start"]
     # ranges are ordered and non-overlapping across chunks
-    for a, b in zip(chunks, chunks[1:]):
+    for a, b in pairwise(chunks):
         assert b["ts_start"] >= a["ts_start"]
 
 

@@ -4,10 +4,10 @@ and neighbor context for folders of similar clips."""
 import json
 from pathlib import Path
 
+import file_index.queue as queue_mod
 from file_index.config import load_config
 from file_index.extractors import video as video_ex
 from file_index.queue import Tier2Worker
-import file_index.queue as queue_mod
 
 
 class FakeOllama:
@@ -42,7 +42,7 @@ class FakeOllama:
 
 
 def test_peek_pending_matches_next_pending_order(tmp_env):
-    cfg, index, root = tmp_env
+    _cfg, index, root = tmp_env
     for name, kind, mtime in [
         ("v.mp4", "video", 10.0),
         ("a.jpg", "image", 5.0),
@@ -201,7 +201,7 @@ def test_neighbor_context_same_folder_only(tmp_env):
 
 
 def test_new_deep_config_round_trip(tmp_env):
-    cfg, index, root = tmp_env
+    cfg, _index, _root = tmp_env
     cfg.deep.prefetch_files = 5
     cfg.deep.video_frame_workers = 7
     cfg.deep.neighbor_context = 9

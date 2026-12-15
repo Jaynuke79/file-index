@@ -5,7 +5,6 @@ returned scenes with empty caption lists, the worker stored an empty
 video_scenes body and advanced the item to done, and nothing ever retried it.
 """
 
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -34,7 +33,7 @@ def video_item(tmp_env, monkeypatch):
 
 
 def test_all_captions_failing_raises(video_item, monkeypatch):
-    cfg, index, path, fid = video_item
+    _cfg, _index, path, _fid = video_item
     client = MagicMock()
     client.generate.side_effect = RuntimeError("connection refused")
 
@@ -66,7 +65,7 @@ def test_worker_marks_dead_vlm_video_retryable(video_item, monkeypatch):
 
 
 def test_partial_caption_failure_still_succeeds(video_item):
-    cfg, index, path, fid = video_item
+    _cfg, _index, path, _fid = video_item
     client = MagicMock()
     client.generate.side_effect = [RuntimeError("blip"), "a cat walks past"]
 
@@ -85,7 +84,7 @@ def test_partial_caption_failure_still_succeeds(video_item):
 
 def test_unreadable_frames_are_not_treated_as_model_failure(video_item, monkeypatch):
     """No frames decoded => no VLM calls attempted => not a model outage."""
-    cfg, index, path, fid = video_item
+    _cfg, _index, path, _fid = video_item
     monkeypatch.setattr(video_ex, "extract_frame", lambda p, ts, out: None)
     client = MagicMock()
 

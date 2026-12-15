@@ -9,6 +9,7 @@ reloaded large-v3 on every device flip.
 import sys
 import threading
 import types
+from typing import ClassVar
 
 import pytest
 
@@ -16,7 +17,7 @@ from file_index.extractors import audio
 
 
 class FakeWhisperModel:
-    instances: list["FakeWhisperModel"] = []
+    instances: ClassVar[list["FakeWhisperModel"]] = []
     lock = threading.Lock()
 
     def __init__(self, name, device=None, compute_type=None, num_workers=1):

@@ -6,7 +6,6 @@ import logging
 import re
 import shutil
 import signal
-import sys
 import unicodedata
 from pathlib import Path
 
@@ -109,7 +108,7 @@ def init() -> None:
                         task = prog.add_task(f"pulling {name}")
                         client.pull(
                             name,
-                            progress_cb=lambda m: prog.update(
+                            progress_cb=lambda m, task=task, name=name: prog.update(
                                 task, description=f"pulling {name}: {m.get('status', '')}"
                             ),
                         )
@@ -515,7 +514,7 @@ def exclude(
 
 @app.command()
 def reindex(
-    stage: list[str] = typer.Option(
+    stage: list[str] = typer.Option(  # noqa: B008 — typer declares options as defaults
         None,
         "--stage",
         "-s",
