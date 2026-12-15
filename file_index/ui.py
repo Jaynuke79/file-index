@@ -921,9 +921,10 @@ document.addEventListener("keydown", (e) => {
       if (!sc) swallow = false;
     }, true);
   }
-  addEventListener("wheel", stop, { passive: true, capture: true });
-  addEventListener("keydown", () => { if (sc) stop(); }, true);
-  addEventListener("blur", () => stop());
+  function endWithoutClick() { swallow = false; stop(); }
+  addEventListener("wheel", endWithoutClick, { passive: true, capture: true });
+  addEventListener("keydown", () => { if (sc) endWithoutClick(); }, true);
+  addEventListener("blur", endWithoutClick);
 })();
 
 // wiring --------------------------------------------------------------
