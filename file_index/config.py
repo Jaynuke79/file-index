@@ -394,8 +394,13 @@ def _parse(raw: dict, path: Path, check_dirs: bool = True) -> Config:
         ollama_url=m.get("ollama_url", cfg.models.ollama_url),
         agent_num_ctx=_parse_agent_num_ctx(m.get("agent_num_ctx", cfg.models.agent_num_ctx)),
     )
-    li = _section(raw, "limits")
-    limits = cfg.limits
+    cfg.limits = parse_limits(_section(raw, "limits"))
+    cfg.deep = parse_deep(_section(raw, "deep"))
+    return cfg
+
+
+def parse_limits(li: dict) -> LimitsConfig:
+    limits = LimitsConfig()
     chunk_tokens = _bounded_int(
         "limits.chunk_tokens", li.get("chunk_tokens", limits.chunk_tokens), 1
     )
@@ -409,7 +414,7 @@ def _parse(raw: dict, path: Path, check_dirs: bool = True) -> Config:
             f"limits.chunk_overlap_tokens must be less than limits.chunk_tokens "
             f"({chunk_tokens}), got {li.get('chunk_overlap_tokens', limits.chunk_overlap_tokens)!r}"
         )
-    cfg.limits = LimitsConfig(
+    return LimitsConfig(
         text_size_cap=_bounded_int(
             "limits.text_size_cap", li.get("text_size_cap", limits.text_size_cap), 1
         ),
@@ -423,8 +428,10 @@ def _parse(raw: dict, path: Path, check_dirs: bool = True) -> Config:
             "limits.max_file_size", li.get("max_file_size", limits.max_file_size), 1
         ),
     )
-    d = _section(raw, "deep")
-    deep = cfg.deep
+
+
+def parse_deep(d: dict) -> DeepConfig:
+    deep = DeepConfig()
 
     def deep_int(key: str, low: int, high: int | None = None) -> int:
         return _bounded_int(f"deep.{key}", d.get(key, getattr(deep, key)), low, high)
@@ -432,7 +439,7 @@ def _parse(raw: dict, path: Path, check_dirs: bool = True) -> Config:
     def deep_bool(key: str) -> bool:
         return _strict_bool(f"deep.{key}", d.get(key, getattr(deep, key)))
 
-    cfg.deep = DeepConfig(
+    return DeepConfig(
         priority=_parse_priority(d.get("priority", deep.priority)),
         newest_first=deep_bool("newest_first"),
         video_frames_per_scene=deep_int("video_frames_per_scene", 1, 2),
@@ -463,7 +470,6 @@ def _parse(raw: dict, path: Path, check_dirs: bool = True) -> Config:
         transcript_workers=deep_int("transcript_workers", 1, WORKERS_MAX),
         summary_workers=deep_int("summary_workers", 1, WORKERS_MAX),
     )
-    return cfg
 
 
 NEW_CONFIG_MODE = 0o600

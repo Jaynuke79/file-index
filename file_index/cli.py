@@ -281,7 +281,7 @@ def _prewarm_previews_step(cfg, stop: dict) -> None:
     everything is already built."""
     from .web import PreviewManager, Store, kill_active_transcodes, missing_previews
 
-    todo = missing_previews(Store(cfg.db_path), cfg.data_dir / "previews")
+    todo = missing_previews(Store(cfg.db_path), cfg.data_dir / "previews", cfg)
     if not todo:
         return
     console.print(

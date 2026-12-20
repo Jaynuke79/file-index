@@ -84,6 +84,7 @@ input.txt:focus, select.txt:focus { border-color: var(--accent); }
 .field { display: flex; gap: 10px; align-items: center; padding: 5px 0; }
 .field label { flex: 0 0 210px; color: var(--dim); font-size: 12.5px; }
 .field input.txt { flex: 1; max-width: 320px; }
+.field .readonly { flex: 1; overflow-wrap: anywhere; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { text-align: left; color: var(--dim); font-weight: 500; font-size: 12px;
   text-transform: uppercase; letter-spacing: .04em; padding: 6px 8px; }
@@ -346,8 +347,10 @@ async function renderSettings() {
   ep.appendChild(addExcludeRow);
   body.appendChild(ep);
 
-  body.appendChild(sectionForm("Models", "Ollama model names and server URL. After changing " +
-    "one, run reindex so existing files are re-extracted with it.", "models", s.models, s.editable.models));
+  body.appendChild(sectionForm("Models", "Ollama model names. After changing one, run reindex " +
+    "so existing files are re-extracted with it. The Ollama server URL and the Whisper model " +
+    "are set in config.yaml only.", "models", s.models, s.editable.models,
+    (s.readonly || {}).models || []));
   body.appendChild(sectionForm("Deep processing", "Tuning for the tier-2 pass. Lower " +
     "video_frames_per_scene or raise video_dedup_distance to trade detail for speed.",
     "deep", s.deep, s.editable.deep));
@@ -400,7 +403,7 @@ async function refreshPrewarm() {
   } catch { /* transient — next poll retries */ }
 }
 
-function sectionForm(title, hint, section, values, editable) {
+function sectionForm(title, hint, section, values, editable, readonly = []) {
   const p = panel(title, hint);
   const inputs = {};
   for (const k of editable) {
@@ -419,6 +422,14 @@ function sectionForm(title, hint, section, values, editable) {
     }
     inputs[k] = inp;
     f.appendChild(inp);
+    p.appendChild(f);
+  }
+  for (const k of readonly) {
+    const f = el("div", "field");
+    f.appendChild(el("label", "", k));
+    const v = el("span", "readonly", String(values[k]) + " (set in config.yaml)");
+    v.dataset.key = k;
+    f.appendChild(v);
     p.appendChild(f);
   }
   const row = el("div", "row");

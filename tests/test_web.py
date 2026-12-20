@@ -1,6 +1,7 @@
 """Tests for the browse web UI: Store queries and the HTTP endpoints."""
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -953,3 +954,443 @@ def test_browse_prints_banner_with_bound_url(tmp_path, monkeypatch, host, url_ho
     assert result.exit_code == 0, result.output
     assert bound["port"] != 0
     assert f"browse UI at http://{url_host}:{bound['port']}/ (ctrl-c to stop)" in result.output
+
+
+# ---------- serving media: types, security headers, root re-check ----------
+
+
+def _png_bytes(color=(10, 20, 30)) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 12), color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+class MediaEnv:
+    def __init__(self, cfg, index, root, outside, handler, port):
+        self.cfg, self.index, self.root, self.outside = cfg, index, root, outside
+        self.handler, self.port = handler, port
+
+    def add(self, rel: str, data: bytes = b"", kind: str = "other", mime: str = "") -> int:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        fid = self.index.upsert_file(str(path), rel, len(data), 100.0, mime, kind)
+        self.index.commit()
+        return fid
+
+    def request(self, path, method="GET", headers=None, body=None, host=None):
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        conn.putheader("Host", host or f"127.0.0.1:{self.port}")
+        for k, v in (headers or {}).items():
+            conn.putheader(k, v)
+        if body is not None:
+            conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        resp = conn.getresponse()
+        data = resp.read()
+        conn.close()
+        return resp.status, resp.headers, data
+
+
+@pytest.fixture
+def media(tmp_env):
+    cfg, index, root = tmp_env
+    outside = root.parent / "outside"
+    outside.mkdir()
+    cfg.excludes = [*cfg.excludes, "**/secret/**"]
+    cfg.save()
+    srv = make_server(cfg, host="127.0.0.1", port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield MediaEnv(cfg, index, root, outside, srv.RequestHandlerClass, srv.server_address[1])
+    srv.shutdown()
+    srv.server_close()
+
+
+def _assert_hardened(headers, sandbox=True):
+    assert headers.get("X-Content-Type-Options") == "nosniff"
+    assert headers.get("Cross-Origin-Resource-Policy") == "same-origin"
+    csp = headers.get("Content-Security-Policy") or ""
+    assert "frame-ancestors 'none'" in csp
+    assert ("sandbox" in csp) is sandbox, csp
+
+
+INLINE_MEDIA_TYPES = [
+    (".jpg", "image/jpeg"),
+    (".jpeg", "image/jpeg"),
+    (".jfif", "image/jpeg"),
+    (".jpe", "image/jpeg"),
+    (".png", "image/png"),
+    (".apng", "image/apng"),
+    (".gif", "image/gif"),
+    (".webp", "image/webp"),
+    (".avif", "image/avif"),
+    (".bmp", "image/bmp"),
+    (".ico", "image/x-icon"),
+    (".tif", "image/tiff"),
+    (".tiff", "image/tiff"),
+    (".svg", "image/svg+xml"),
+    (".mp3", "audio/mpeg"),
+    (".wav", "audio/wav"),
+    (".flac", "audio/flac"),
+    (".ogg", "audio/ogg"),
+    (".oga", "audio/ogg"),
+    (".opus", "audio/ogg"),
+    (".m4a", "audio/mp4"),
+    (".aac", "audio/aac"),
+    (".weba", "audio/webm"),
+    (".wma", "audio/x-ms-wma"),
+    (".mp4", "video/mp4"),
+    (".m4v", "video/mp4"),
+    (".webm", "video/webm"),
+    (".ogv", "video/ogg"),
+    (".3gp", "video/3gpp"),
+    (".mkv", "video/x-matroska"),
+    (".avi", "video/x-msvideo"),
+    (".mpg", "video/mpeg"),
+    (".mpeg", "video/mpeg"),
+    (".wmv", "video/x-ms-wmv"),
+]
+
+
+@pytest.mark.parametrize(("suffix", "ctype"), INLINE_MEDIA_TYPES)
+def test_media_inline_types(media, suffix, ctype):
+    fid = media.add(f"clip{suffix.upper() if suffix == '.png' else suffix}", b"0123456789")
+    status, headers, body = media.request(f"/media/{fid}")
+    assert status == 200 and body == b"0123456789"
+    assert headers["Content-Type"] == ctype
+    assert headers.get("Content-Disposition") is None
+    _assert_hardened(headers)
+
+
+def test_media_type_table_is_exactly_the_tested_one():
+    from file_index.web import MEDIA_TYPES
+
+    assert dict(INLINE_MEDIA_TYPES) == MEDIA_TYPES
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["page.html", "page.htm", "a.xhtml", "a.xml", "a.js", "a.pdf", "noext", "a.weird", "café.html"],
+)
+def test_media_non_media_types_are_attachments(media, name):
+    fid = media.add(name, b"<script>alert(1)</script>")
+    status, headers, _ = media.request(f"/media/{fid}")
+    assert status == 200
+    assert headers["Content-Type"] == "application/octet-stream"
+    assert headers["Content-Disposition"] == "attachment"
+    _assert_hardened(headers)
+
+
+def test_media_type_ignores_host_mimetypes(media, monkeypatch):
+    import mimetypes
+
+    monkeypatch.setattr(mimetypes, "guess_type", lambda *a, **k: ("text/html", None))
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    status, headers, _ = media.request(f"/media/{fid}")
+    assert status == 200 and headers["Content-Type"] == "image/png"
+    assert headers.get("Content-Disposition") is None
+    _assert_hardened(headers)
+
+
+def test_media_svg_is_sandboxed(media):
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'
+    fid = media.add("pic.svg", svg, "image", "image/svg+xml")
+    status, headers, body = media.request(f"/media/{fid}")
+    assert status == 200 and body == svg
+    assert headers["Content-Type"] == "image/svg+xml"
+    _assert_hardened(headers)
+
+
+def test_media_range_keeps_disposition(media):
+    fid = media.add("page.html", b"<html>hello</html>")
+    status, headers, body = media.request(f"/media/{fid}", headers={"Range": "bytes=0-3"})
+    assert status == 206 and body == b"<htm"
+    assert headers["Content-Type"] == "application/octet-stream"
+    assert headers["Content-Disposition"] == "attachment"
+    _assert_hardened(headers)
+    status, headers, _ = media.request(f"/media/{fid}", headers={"Range": "bytes=999-"})
+    assert status == 416
+    assert headers["Content-Disposition"] == "attachment"
+    _assert_hardened(headers)
+
+
+def test_media_zero_byte_file(media):
+    fid = media.add("empty.png", b"", "image", "image/png")
+    status, headers, body = media.request(f"/media/{fid}")
+    assert status == 200 and body == b""
+    assert headers["Content-Length"] == "0"
+
+
+SECURITY_HEADER_CASES = [
+    "/",
+    "status",
+    "files",
+    "thumb",
+    "media",
+    "206",
+    "416",
+    "unknown-id",
+    "foreign-host",
+    "post-no-csrf",
+    "not-found",
+]
+
+
+@pytest.mark.parametrize("case", SECURITY_HEADER_CASES)
+def test_security_headers_on_every_response(media, case):
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    req = {
+        "/": ("/", {}, None, None, 200),
+        "status": ("/api/status", {}, None, None, 200),
+        "files": ("/api/files", {}, None, None, 200),
+        "thumb": (f"/thumb/{fid}", {}, None, None, 200),
+        "media": (f"/media/{fid}", {}, None, None, 200),
+        "206": (f"/media/{fid}", {"Range": "bytes=0-1"}, None, None, 206),
+        "416": (f"/media/{fid}", {"Range": "bytes=99999-"}, None, None, 416),
+        "unknown-id": ("/media/999999", {}, None, None, 404),
+        "foreign-host": ("/api/status", {}, None, "evil.example", 403),
+        "post-no-csrf": ("/api/prewarm/stop", {}, b"{}", None, 403),
+        "not-found": ("/nope", {}, None, None, 404),
+    }[case]
+    path, headers, body, host, expected = req
+    method = "POST" if body is not None else "GET"
+    status, got, _ = media.request(path, method, headers, body, host)
+    assert status == expected
+    _assert_hardened(got, sandbox=case != "/")
+
+
+def test_app_page_flag_does_not_leak_on_keepalive(media):
+    from rawhttp import connect, read_response
+
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    host = b"Host: 127.0.0.1:%d\r\n" % media.port
+    with connect(media.port) as sock:
+        sock.sendall(b"GET / HTTP/1.1\r\n" + host + b"\r\n")
+        status, first, _body, leftover = read_response(sock)
+        assert status == 200
+        assert "sandbox" not in first["content-security-policy"][0]
+        sock.sendall(b"GET /media/%d HTTP/1.1\r\n" % fid + host + b"\r\n")
+        status, second, _body, _ = read_response(sock, leftover)
+        assert status == 200
+        assert "sandbox" in second["content-security-policy"][0]
+
+
+ENDPOINTS = {"media": "/media/{}", "thumb": "/thumb/{}", "preview": "/api/preview/{}"}
+
+
+def _swap_for_symlink(path, target):
+    path.unlink()
+    path.symlink_to(target)
+
+
+@pytest.mark.parametrize("endpoint", sorted(ENDPOINTS))
+def test_file_endpoints_refuse_symlink_swap(media, endpoint):
+    secret = _png_bytes((250, 0, 0))
+    (media.outside / "secret.png").write_bytes(secret)
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    _swap_for_symlink(media.root / "pic.png", media.outside / "secret.png")
+    status, _, body = media.request(ENDPOINTS[endpoint].format(fid))
+    assert status == 403
+    assert secret not in body
+
+
+@pytest.mark.parametrize("endpoint", sorted(ENDPOINTS))
+def test_file_endpoints_refuse_symlink_to_excluded_in_root_file(media, endpoint):
+    excluded = media.root / "secret" / "hidden.png"
+    excluded.parent.mkdir()
+    hidden = _png_bytes((0, 250, 0))
+    excluded.write_bytes(hidden)
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    _swap_for_symlink(media.root / "pic.png", excluded)
+    status, _, body = media.request(ENDPOINTS[endpoint].format(fid))
+    assert status == 403
+    assert hidden not in body
+
+
+@pytest.mark.parametrize("endpoint", sorted(ENDPOINTS))
+def test_file_endpoints_refuse_parent_dir_swap(media, endpoint):
+    secret = _png_bytes((0, 0, 250))
+    (media.outside / "pic.png").write_bytes(secret)
+    fid = media.add("sub/pic.png", _png_bytes(), "image", "image/png")
+    (media.root / "sub").rename(media.root.parent / "moved")
+    (media.root / "sub").symlink_to(media.outside, target_is_directory=True)
+    status, _, body = media.request(ENDPOINTS[endpoint].format(fid))
+    assert status == 403
+    assert secret not in body
+
+
+@pytest.mark.parametrize("endpoint", sorted(ENDPOINTS))
+def test_file_endpoints_refuse_after_root_removed(media, endpoint, tmp_path):
+    from file_index import control
+
+    second = tmp_path / "second"
+    second.mkdir()
+    control.add_root(media.cfg, str(second))
+    (second / "pic.png").write_bytes(_png_bytes())
+    gone = media.index.upsert_file(str(second / "pic.png"), "g", 1, 1.0, "image/png", "image")
+    kept = media.add("pic.png", _png_bytes(), "image", "image/png")
+    media.index.commit()
+    url = ENDPOINTS[endpoint]
+    assert media.request(url.format(gone))[0] == 200
+
+    control.remove_root(media.cfg, str(second))
+    assert media.request(url.format(gone))[0] == 403
+    assert media.request(url.format(kept))[0] == 200
+
+    media.cfg.roots = []
+    assert media.request(url.format(kept))[0] == 403
+    media.handler.config = None
+    assert media.request(url.format(kept))[0] == 403
+
+
+def test_cached_thumb_not_served_after_leaving_roots(media):
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    assert media.request(f"/thumb/{fid}")[0] == 200
+    assert list((media.cfg.data_dir / "thumbs").glob("*.jpg"))
+    original = media.root / "pic.png"
+    mtime = original.stat().st_mtime
+    target = media.outside / "secret.png"
+    target.write_bytes(_png_bytes((250, 250, 0)))
+    os.utime(target, (mtime, mtime))
+    _swap_for_symlink(original, target)
+    assert media.request(f"/thumb/{fid}")[0] == 403
+
+
+def test_preview_not_kicked_for_outside_file(media, monkeypatch):
+    from file_index import web
+
+    calls = []
+    monkeypatch.setattr(web.PreviewManager, "status_and_kick", lambda s, *a: calls.append(a))
+    monkeypatch.setattr(web.PreviewManager, "ensure", lambda s, *a: calls.append(a))
+    (media.outside / "real.mov").write_bytes(b"not really a movie")
+    fid = media.add("clip.mov", b"x", "video", "video/quicktime")
+    _swap_for_symlink(media.root / "clip.mov", media.outside / "real.mov")
+    assert media.request(f"/api/preview/{fid}")[0] == 403
+    assert media.request(f"/media/{fid}")[0] == 403
+    assert calls == []
+
+
+def test_media_inode_mismatch_refused(media, monkeypatch):
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    target = os.fspath(media.root / "pic.png")
+    real_stat = os.stat
+
+    def fake_stat(p, *a, **k):
+        st = real_stat(p, *a, **k)
+        if isinstance(p, (str, os.PathLike)) and os.fspath(p) == target:
+            fields = list(st)
+            fields[1] += 1
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "stat", fake_stat)
+    for url in ENDPOINTS.values():
+        assert media.request(url.format(fid))[0] == 403
+
+
+def test_fifo_swapped_in_is_refused_without_hanging(media):
+    fid = media.add("pic.png", _png_bytes(), "image", "image/png")
+    (media.root / "pic.png").unlink()
+    os.mkfifo(media.root / "pic.png")
+    for url in ENDPOINTS.values():
+        assert media.request(url.format(fid))[0] == 404
+
+
+def test_missing_previews_skips_outside_roots(media):
+    from file_index.web import Store, missing_previews
+
+    kept = media.add("ok.mov", b"x", "video", "video/quicktime")
+    (media.outside / "real.mov").write_bytes(b"x")
+    media.add("out.mov", b"x", "video", "video/quicktime")
+    _swap_for_symlink(media.root / "out.mov", media.outside / "real.mov")
+    excluded = media.root / "secret" / "x.mov"
+    excluded.parent.mkdir()
+    excluded.write_bytes(b"x")
+    media.add("swap.mov", b"x", "video", "video/quicktime")
+    _swap_for_symlink(media.root / "swap.mov", excluded)
+
+    todo = missing_previews(Store(media.cfg.db_path), media.cfg.data_dir / "previews", media.cfg)
+    assert [src for src, _out in todo] == [media.root / "ok.mov"]
+    assert todo[0][1].name.startswith(f"{kept}-")
+
+
+def test_deep_prewarm_step_filters_by_roots(tmp_env, monkeypatch):
+    from file_index import cli, web
+
+    cfg, _index, _root = tmp_env
+    seen = []
+    monkeypatch.setattr(web, "missing_previews", lambda *a: seen.append(a) or [])
+    cli._prewarm_previews_step(cfg, {})
+    assert seen and seen[0][-1] is cfg
+
+
+def test_500_body_is_generic(media, monkeypatch, caplog):
+    import re as _re
+
+    from file_index import control
+    from file_index.web import Store
+
+    def boom(*_a, **_k):
+        raise RuntimeError("detail /home/someone/private")
+
+    monkeypatch.setattr(Store, "status", boom)
+    monkeypatch.setattr(control, "add_root", boom)
+    token = {"X-CSRF-Token": media.handler.csrf_token, "Content-Type": "application/json"}
+    for method, path, headers, body in (
+        ("GET", "/api/status", {}, None),
+        ("POST", "/api/roots", token, b'{"path": "/x"}'),
+    ):
+        caplog.clear()
+        status, _, data = media.request(path, method, headers, body)
+        assert status == 500
+        assert b"detail" not in data and b"private" not in data
+        ref = _re.search(r"ref ([0-9a-f]{8})", json.loads(data)["error"]).group(1)
+        logged = "\n".join(r.getMessage() + (r.exc_text or "") for r in caplog.records)
+        assert ref in logged
+        assert "detail /home/someone/private" in caplog.text
+
+
+def test_fs_unexpected_error_is_generic_500(media, monkeypatch):
+    from file_index import control
+
+    def boom(_raw):
+        raise RuntimeError("detail /home/someone/private")
+
+    monkeypatch.setattr(control, "list_directory", boom)
+    status, _, data = media.request("/api/fs?path=/tmp")
+    assert status == 500
+    assert b"detail" not in data
+
+
+def test_fs_settings_error_stays_400(media, tmp_path):
+    status, _, data = media.request("/api/fs?path=" + str(tmp_path / "nope"))
+    assert status == 400
+    assert b"not a directory" in data
+
+
+@pytest.mark.parametrize("sent", [b"", b"{}"])
+def test_post_body_shorter_than_content_length_is_refused(media, sent):
+    import socket as _socket
+
+    from rawhttp import connect, read_response
+
+    head = (
+        b"POST /api/prewarm/stop HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n" % media.port
+        + b"X-CSRF-Token: "
+        + media.handler.csrf_token.encode()
+        + b"\r\n"
+        + b"Content-Type: application/json\r\nContent-Length: 10\r\n\r\n"
+    )
+    with connect(media.port) as sock:
+        sock.sendall(head + sent)
+        sock.shutdown(_socket.SHUT_WR)
+        status, _headers, body, _ = read_response(sock)
+    assert status == 400, body
+    assert not media.handler.prewarm_stop.is_set()

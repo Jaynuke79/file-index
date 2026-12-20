@@ -9,49 +9,44 @@ match what was written.
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
-from .config import Config, ConfigError, update_config
+from .config import Config, ConfigError, parse_deep, parse_limits, update_config
 
-# deep/limits fields the UI may set, with their coercion. Anything absent here
-# is not editable from the browser, so a stray key cannot reach the config.
-DEEP_FIELDS: dict[str, type] = {
-    "newest_first": bool,
-    "video_frames_per_scene": int,
-    "video_fallback_interval_s": float,
-    "whisper_device": str,
-    "whisper_compute_type": str,
-    "prefetch_files": int,
-    "video_frame_workers": int,
-    "video_max_scenes": int,
-    "video_dedup_frames": bool,
-    "video_dedup_distance": int,
-    "neighbor_context": int,
-    "defer_video_summaries": bool,
-}
-MODEL_FIELDS = ("agent", "vision", "embed", "whisper", "ollama_url")
-LIMIT_FIELDS: dict[str, type] = {
-    "text_size_cap": int,
-    "chunk_tokens": int,
-    "chunk_overlap_tokens": int,
-    "max_retries": int,
-    "max_file_size": int,
-}
-
-NON_NEGATIVE = {
+# Fields the UI may set. Anything absent here is not editable from the
+# browser, so a stray key cannot reach the config. Values are validated by the
+# loader's own parsers, so the browser can never save what load_config refuses.
+DEEP_FIELDS = (
+    "newest_first",
     "video_frames_per_scene",
+    "video_fallback_interval_s",
+    "whisper_device",
+    "whisper_compute_type",
     "prefetch_files",
     "video_frame_workers",
     "video_max_scenes",
+    "video_dedup_frames",
     "video_dedup_distance",
     "neighbor_context",
+    "defer_video_summaries",
+)
+MODEL_FIELDS = ("agent", "vision", "embed")
+LIMIT_FIELDS = (
     "text_size_cap",
     "chunk_tokens",
     "chunk_overlap_tokens",
     "max_retries",
     "max_file_size",
-    "video_fallback_interval_s",
+)
+EDITABLE = {"models": MODEL_FIELDS, "limits": LIMIT_FIELDS, "deep": DEEP_FIELDS}
+# Shown but set in config.yaml only: the Ollama URL decides where indexed
+# content is sent, and a Whisper name can be a remote repo id to download.
+READONLY = {"models": ("ollama_url", "whisper")}
+SECTION_PARSERS: dict[str, Callable[[dict], object]] = {
+    "limits": parse_limits,
+    "deep": parse_deep,
 }
 
 
@@ -75,21 +70,18 @@ def settings_payload(cfg: Config) -> dict:
             "models": list(MODEL_FIELDS),
             "limits": sorted(LIMIT_FIELDS),
         },
+        "readonly": {section: list(keys) for section, keys in READONLY.items()},
     }
 
 
-def _coerce(name: str, typ: type, raw):
-    if typ is bool:
-        if isinstance(raw, bool):
-            return raw
-        return str(raw).strip().lower() in ("1", "true", "yes", "on")
-    try:
-        val = typ(raw)
-    except (TypeError, ValueError) as e:
-        raise SettingsError(f"{name}: expected {typ.__name__}, got {raw!r}") from e
-    if name in NON_NEGATIVE and val < 0:
-        raise SettingsError(f"{name} cannot be negative")
-    return val
+def _model_name(key: str, value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or any(unicodedata.category(c) == "Cc" for c in value)
+    ):
+        raise SettingsError(f"{key} must be a non-empty name without control characters")
+    return value
 
 
 def _edit(cfg: Config, change: Callable[[Config], None]) -> None:
@@ -185,25 +177,21 @@ def update_section(cfg: Config, section: str, patch: dict) -> dict:
     """Apply a validated patch to models/limits/deep. Returns what changed."""
     if not isinstance(patch, dict):
         raise SettingsError("expected an object of field -> value")
-    if section == "models":
-        allowed = {k: str for k in MODEL_FIELDS}
-    elif section == "limits":
-        allowed = LIMIT_FIELDS
-    elif section == "deep":
-        allowed = DEEP_FIELDS
-    else:
+    if section not in EDITABLE:
         raise SettingsError(f"unknown settings section {section!r}")
-
-    values = {}
-    for key, raw in patch.items():
-        if key not in allowed:
+    for key in patch:
+        if key not in EDITABLE[section]:
             raise SettingsError(f"{section}.{key} is not editable")
-        values[key] = _coerce(key, allowed[key], raw)
 
     changes: dict = {}
 
     def apply(fresh: Config) -> None:
         target = getattr(fresh, section)
+        if section == "models":
+            values = {k: _model_name(f"models.{k}", v) for k, v in patch.items()}
+        else:
+            parsed = SECTION_PARSERS[section]({**fresh.to_dict()[section], **patch})
+            values = {k: getattr(parsed, k) for k in patch}
         for key, val in values.items():
             if getattr(target, key) != val:
                 changes[key] = val
