@@ -103,6 +103,7 @@ def test_exclude_removes_and_stays_gone(tmp_env):
     from file_index.crawler import apply_exclude
 
     cfg, index, root = tmp_env
+    cfg.save()
     keep = root / "keep.txt"
     keep.write_text("keep me")
     sub = root / "big_videos"
@@ -129,6 +130,7 @@ def test_exclude_escapes_glob_brackets(tmp_env):
     from file_index.crawler import apply_exclude
 
     cfg, index, root = tmp_env
+    cfg.save()
     sub = root / "Show.S01.COMPLETE[TGx]"
     sub.mkdir()
     (sub / "e01.txt").write_text("episode one")

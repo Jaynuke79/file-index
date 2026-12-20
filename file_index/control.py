@@ -1,16 +1,18 @@
 """Settings edits and filesystem browsing for the web control panel.
 
-Every mutation goes through `Config.save()` — the same writer `init` and
-`exclude` use — so a config edited in the UI stays byte-compatible with the CLI
-and hand editing.
+Every mutation goes through `update_config` — the same writer CLI `exclude`
+uses — so each edit applies to the file as it is now (a CLI edit made while
+the browser was open is kept), and browse's in-memory config is refreshed to
+match what was written.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
-from .config import Config
+from .config import Config, ConfigError, update_config
 
 # deep/limits fields the UI may set, with their coercion. Anything absent here
 # is not editable from the browser, so a stray key cannot reach the config.
@@ -90,6 +92,13 @@ def _coerce(name: str, typ: type, raw):
     return val
 
 
+def _edit(cfg: Config, change: Callable[[Config], None]) -> None:
+    try:
+        update_config(cfg.config_path, change, sync=cfg)
+    except ConfigError as e:
+        raise SettingsError(str(e)) from e
+
+
 def add_root(cfg: Config, raw: str) -> str:
     """Whitelist another directory. Returns the resolved path."""
     if not raw or not raw.strip():
@@ -103,17 +112,20 @@ def add_root(cfg: Config, raw: str) -> str:
         raise SettingsError(f"{p} is not a directory")
     if not os.access(p, os.R_OK | os.X_OK):
         raise SettingsError(f"{p} is not readable")
-    existing = [Path(r).expanduser().resolve() for r in map(str, cfg.roots)]
-    if p in existing:
-        raise SettingsError(f"{p} is already indexed")
-    # Adding a parent of an existing root would double-index the child.
-    for e in existing:
-        if p == e or p in e.parents:
-            raise SettingsError(f"{p} already contains indexed root {e}")
-        if e in p.parents:
-            raise SettingsError(f"{p} is already covered by indexed root {e}")
-    cfg.roots = [*cfg.roots, p]
-    cfg.save()
+
+    def add(fresh: Config) -> None:
+        existing = [Path(r).expanduser().resolve() for r in map(str, fresh.roots)]
+        if p in existing:
+            raise SettingsError(f"{p} is already indexed")
+        # Adding a parent of an existing root would double-index the child.
+        for e in existing:
+            if p == e or p in e.parents:
+                raise SettingsError(f"{p} already contains indexed root {e}")
+            if e in p.parents:
+                raise SettingsError(f"{p} is already covered by indexed root {e}")
+        fresh.roots = [*fresh.roots, p]
+
+    _edit(cfg, add)
     return str(p)
 
 
@@ -121,20 +133,26 @@ def remove_root(cfg: Config, raw: str) -> str:
     """Stop indexing a directory. Already-indexed files are left in the index —
     `exclude` or `purge` remove those, and this stays reversible."""
     target = Path(raw).expanduser()
-    kept, removed = [], None
-    for r in cfg.roots:
-        rp = Path(str(r)).expanduser()
-        if rp == target or str(rp) == str(target):
-            removed = str(rp)
-        else:
-            kept.append(r)
-    if removed is None:
-        raise SettingsError(f"{raw} is not an indexed root")
-    if not kept:
-        raise SettingsError("at least one root is required — add another before removing this one")
-    cfg.roots = kept
-    cfg.save()
-    return removed
+    removed: list[str] = []
+
+    def remove(fresh: Config) -> None:
+        kept = []
+        for r in fresh.roots:
+            rp = Path(str(r)).expanduser()
+            if rp == target or str(rp) == str(target):
+                removed.append(str(rp))
+            else:
+                kept.append(r)
+        if not removed:
+            raise SettingsError(f"{raw} is not an indexed root")
+        if not kept:
+            raise SettingsError(
+                "at least one root is required — add another before removing this one"
+            )
+        fresh.roots = kept
+
+    _edit(cfg, remove)
+    return removed[0]
 
 
 def add_exclude(cfg: Config, pattern: str) -> str:
@@ -143,18 +161,23 @@ def add_exclude(cfg: Config, pattern: str) -> str:
     if not pattern or not pattern.strip():
         raise SettingsError("no pattern given")
     norm = exclude_pattern(pattern.strip())
-    if norm in cfg.excludes:
-        raise SettingsError(f"{norm} is already excluded")
-    cfg.excludes = [*cfg.excludes, norm]
-    cfg.save()
+
+    def add(fresh: Config) -> None:
+        if norm in fresh.excludes:
+            raise SettingsError(f"{norm} is already excluded")
+        fresh.excludes = [*fresh.excludes, norm]
+
+    _edit(cfg, add)
     return norm
 
 
 def remove_exclude(cfg: Config, pattern: str) -> str:
-    if pattern not in cfg.excludes:
-        raise SettingsError(f"{pattern} is not in the exclude list")
-    cfg.excludes = [p for p in cfg.excludes if p != pattern]
-    cfg.save()
+    def remove(fresh: Config) -> None:
+        if pattern not in fresh.excludes:
+            raise SettingsError(f"{pattern} is not in the exclude list")
+        fresh.excludes = [p for p in fresh.excludes if p != pattern]
+
+    _edit(cfg, remove)
     return pattern
 
 
@@ -163,26 +186,30 @@ def update_section(cfg: Config, section: str, patch: dict) -> dict:
     if not isinstance(patch, dict):
         raise SettingsError("expected an object of field -> value")
     if section == "models":
-        target, allowed = cfg.models, {k: str for k in MODEL_FIELDS}
+        allowed = {k: str for k in MODEL_FIELDS}
     elif section == "limits":
-        target, allowed = cfg.limits, LIMIT_FIELDS
+        allowed = LIMIT_FIELDS
     elif section == "deep":
-        target, allowed = cfg.deep, DEEP_FIELDS
+        allowed = DEEP_FIELDS
     else:
         raise SettingsError(f"unknown settings section {section!r}")
 
-    changes: dict = {}
+    values = {}
     for key, raw in patch.items():
         if key not in allowed:
             raise SettingsError(f"{section}.{key} is not editable")
-        val = _coerce(key, allowed[key], raw)
-        if getattr(target, key) != val:
-            changes[key] = val
-    if not changes:
-        return {}
-    for key, val in changes.items():
-        setattr(target, key, val)
-    cfg.save()
+        values[key] = _coerce(key, allowed[key], raw)
+
+    changes: dict = {}
+
+    def apply(fresh: Config) -> None:
+        target = getattr(fresh, section)
+        for key, val in values.items():
+            if getattr(target, key) != val:
+                changes[key] = val
+                setattr(target, key, val)
+
+    _edit(cfg, apply)
     return changes
 
 

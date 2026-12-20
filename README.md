@@ -154,7 +154,25 @@ without code changes: model names, Ollama URL, roots, exclude globs, chunk
 sizes, tier-2 priority order (default: images, then audio, then video; newest
 first), Whisper device/precision. After changing a model name, run
 [`file-index reindex`](#architecture) so existing files are re-extracted with
-it.
+it. `roots` and `excludes` must be lists of non-empty strings: a blank value or
+a single string (`excludes: "*.log"`) is refused at load rather than guessed at.
+
+Every write — `exclude`, and each edit in the browse settings tab — takes a
+lock on the directory that holds the real `config.yaml` (the target's
+directory if `config.yaml` is a symlink), re-reads the file, applies its one
+change and atomically replaces it (temporary file, fsync, rename; the file
+mode is kept). A CLI edit made while the browser is open is therefore never
+overwritten by a later browser save, and a reader never sees a half-written
+file. `init` writes a whole new config the same atomic way; a config it
+creates gets mode `0600`, and rewriting an existing one keeps that file's mode.
+
+The replace needs that directory to be writable: in a read-only directory every
+write is refused (CLI exit 1, browser 400) and the file is left as it was. A
+replaced file is a new file, so it does not keep the old one's owner or group,
+hard links or extended attributes — a write run under `sudo` leaves a
+root-owned `config.yaml` (mode kept), which your own user then cannot edit
+until you `chown` it back. A `data_dir` changed by hand takes effect when
+`browse` restarts; until then the settings tab shows the directory it serves.
 
 Data lives in `~/.local/share/file-index/` (`index.db`, logs, audit log,
 `thumbs/` and `previews/` caches for the browse UI). To remove every trace of
@@ -246,9 +264,9 @@ agent CLI ← search/organize tools ← index
 .venv/bin/pytest
 ```
 
-214 tests, no GPU or network required — models and Whisper are mocked, and the
+842 tests, no GPU or network required — models and Whisper are mocked, and the
 7 tests that need real ffmpeg generate their own clips and skip when it is
-absent (207 pass and 7 skip without it).
+absent (835 pass and 7 skip without it).
 
 - **Indexing**: crawler incremental logic (unchanged/modified/moved/deleted,
   excludes, symlinks), chunking, queue kill/resume, tier-2 priority ordering,
@@ -265,3 +283,6 @@ absent (207 pass and 7 skip without it).
   HEIC/MOV previews, pre-warm status/stop, Host validation), the control panel
   (settings writes, the job runner, CSRF gating), `reindex` version comparison
   and routing, and the watcher.
+- **Config writes**: CLI and browser edits never overwrite each other, failed
+  writes leave the old file and no temporary file, the lock, file mode and
+  symlinks are kept, and malformed `roots`/`excludes` are refused.
