@@ -616,10 +616,16 @@ def test_browser_write_on_a_broken_config_is_400(server, breaker, case):
     assert _dir_names(cfg.config_path) == names
 
 
+def _flat(output):
+    """Rich wraps console lines at the terminal width, so match on text with
+    every run of whitespace collapsed."""
+    return " ".join(output.split())
+
+
 def _assert_clean_exit_1(result):
     assert result.exit_code == 1, result.output
     assert isinstance(result.exception, SystemExit), repr(result.exception)
-    assert "Traceback" not in result.output
+    assert "Traceback" not in _flat(result.output)
 
 
 @pytest.mark.parametrize("case", BREAKS)
@@ -633,7 +639,7 @@ def test_cli_exclude_on_a_config_broken_after_load_exits_cleanly(saved, breaker,
     result = CliRunner().invoke(cli.app, ["exclude", "*.log", "--yes"])
 
     _assert_clean_exit_1(result)
-    assert "nothing changed" in result.output
+    assert "nothing changed" in _flat(result.output)
     assert cfg.config_path.read_bytes() == before
     assert _dir_names(cfg.config_path) == names
     assert _deleted_rows(index) == 0
@@ -808,6 +814,6 @@ def test_init_writes_atomically_or_exits_cleanly(tmp_path, monkeypatch, writable
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     else:
         _assert_clean_exit_1(result)
-        assert "config not written" in result.output
+        assert "config not written" in _flat(result.output)
         assert not path.exists()
     assert [p.name for p in conf_dir.iterdir()] == (["config.yaml"] if writable else [])
