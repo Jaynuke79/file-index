@@ -209,6 +209,7 @@ class Config:
         existing config goes through `update_config`, which re-reads first."""
         path = path or self.config_path
         path.parent.mkdir(parents=True, exist_ok=True)
+        _check_lists(self)
         text = _dump(self)
         _parse(yaml.safe_load(text), path, check_dirs=False)
         target = os.path.realpath(path)
@@ -456,6 +457,15 @@ NEW_CONFIG_MODE = 0o600
 LOCK_TIMEOUT_S = 10.0
 
 
+def _check_lists(cfg: Config) -> None:
+    """to_dict() would turn a roots string into a valid-looking list of
+    characters, so the types are checked before dumping, not after."""
+    roots = cfg.roots
+    if not isinstance(roots, list) or not all(isinstance(r, (str, Path)) for r in roots):
+        raise ConfigError(f"roots must be a list of non-empty strings, got {roots!r}")
+    _string_list("excludes", cfg.excludes)
+
+
 def _dump(cfg: Config) -> str:
     return yaml.safe_dump(cfg.to_dict(), sort_keys=False)
 
@@ -468,11 +478,12 @@ def _mode_of(target: str, default: int) -> int:
 
 
 @contextlib.contextmanager
-def _config_lock(directory: str, timeout: float = LOCK_TIMEOUT_S) -> Iterator[int]:
+def _config_lock(directory: str) -> Iterator[int]:
     """Exclusive flock on the config's directory. Locking the directory, not
     the file, survives os.replace swapping the file's inode and leaves no lock
     file behind. Separate open()s conflict, so this serializes threads of one
     process (browse) as well as separate processes (CLI)."""
+    timeout = LOCK_TIMEOUT_S
     fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
         deadline = time.monotonic() + timeout
@@ -532,6 +543,7 @@ def update_config(
         fresh = _parse(_read_raw(Path(target)), path, check_dirs=False)
         before = _dump(fresh)
         fn(fresh)
+        _check_lists(fresh)
         text = _dump(fresh)
         result = _parse(yaml.safe_load(text), path, check_dirs=False)
         if text != before:

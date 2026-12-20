@@ -253,16 +253,46 @@ def test_invalid_browser_write_is_400_and_changes_nothing(server):
     assert cfg.config_path.read_bytes() == before
 
 
-def test_update_refuses_invalid_lists_from_fn(saved):
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("excludes", "*.log"),
+        ("excludes", None),
+        ("excludes", [""]),
+        ("roots", "/data"),
+        ("roots", None),
+        ("roots", [""]),
+    ],
+)
+def test_update_refuses_invalid_lists_from_fn(saved, key, value):
     cfg, _index, _root = saved
     before = cfg.config_path.read_bytes()
 
-    def set_string(fresh):
-        fresh.excludes = "*.log"
+    def set_bad(fresh):
+        setattr(fresh, key, value)
 
-    with pytest.raises(ConfigError, match="excludes"):
-        _update_config()(cfg.config_path, set_string)
+    with pytest.raises(ConfigError, match=key):
+        _update_config()(cfg.config_path, set_bad)
     assert cfg.config_path.read_bytes() == before
+
+
+def test_scan_with_a_string_exclude_refuses_instead_of_excluding_everything(tmp_env, monkeypatch):
+    cfg, index, root = tmp_env
+    keep = root / "keep.txt"
+    keep.write_text("made-up text")
+    crawler.Crawler(cfg, index).crawl()
+    index.commit()
+    path = cfg.config_path
+    path.write_text(
+        yaml.safe_dump({"roots": [str(root)], "data_dir": str(cfg.data_dir), "excludes": "*.log"})
+    )
+    monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", path)
+
+    result = CliRunner().invoke(cli.app, ["scan"])
+
+    assert result.exit_code == 1, result.output
+    row = index.db.execute("SELECT deleted FROM files WHERE path=?", (str(keep),)).fetchone()
+    assert row["deleted"] == 0
 
 
 def test_cli_exclude_on_a_broken_config_changes_nothing(saved, monkeypatch):
@@ -385,6 +415,42 @@ def test_lock_is_held_while_fn_runs(saved):
     assert attempts == ["blocked"]
 
 
+@pytest.fixture
+def held_lock(saved, monkeypatch):
+    cfg, _index, _root = saved
+    monkeypatch.setattr(config_mod, "LOCK_TIMEOUT_S", 0.2, raising=False)
+    fd = os.open(cfg.config_path.parent, os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    yield saved
+    os.close(fd)
+
+
+def test_browser_write_times_out_on_a_held_lock_and_changes_nothing(held_lock):
+    cfg, _index, _root = held_lock
+    before = cfg.config_path.read_bytes()
+
+    with pytest.raises(SettingsError, match="Timed out"):
+        control.add_exclude(cfg, "*.late")
+
+    assert cfg.config_path.read_bytes() == before
+    assert "*.late" not in cfg.excludes
+
+
+def test_cli_exclude_times_out_on_a_held_lock_and_changes_nothing(held_lock, monkeypatch):
+    cfg, index, root = held_lock
+    (root / "a.late").write_text("x")
+    crawler.Crawler(cfg, index).crawl()
+    index.commit()
+    before = cfg.config_path.read_bytes()
+
+    result = _cli_exclude(monkeypatch, cfg.config_path, index, "*.late")
+
+    assert result.exit_code == 1, result.output
+    assert cfg.config_path.read_bytes() == before
+    index.commit()
+    assert index.db.execute("SELECT count(*) FROM files WHERE deleted=1").fetchone()[0] == 0
+
+
 def test_remove_of_a_vanished_root_still_works(saved, tmp_path):
     cfg, _index, _root = saved
     gone = tmp_path / "gone"
@@ -411,14 +477,14 @@ def test_missing_config_file_is_refused(tmp_env):
 def spy(monkeypatch):
     calls = []
 
-    def install(module):
-        real = _update_config()
+    real = getattr(config_mod, "update_config", None)
 
+    def install(module):
         def wrapper(path, fn, **kwargs):
             calls.append((module.__name__, Path(path)))
             return real(path, fn, **kwargs)
 
-        monkeypatch.setattr(module, "update_config", wrapper)
+        monkeypatch.setattr(module, "update_config", wrapper, raising=False)
 
     install(control)
     install(crawler)

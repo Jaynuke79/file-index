@@ -162,7 +162,8 @@ lock on the config directory, re-reads `config.yaml`, applies its one change
 and atomically replaces the file (temporary file, fsync, rename; the file
 mode is kept). A CLI edit made while the browser is open is therefore never
 overwritten by a later browser save, and a reader never sees a half-written
-file. `init` writes a whole new config the same atomic way, mode `0600`.
+file. `init` writes a whole new config the same atomic way; a config it
+creates gets mode `0600`, and rewriting an existing one keeps that file's mode.
 
 Data lives in `~/.local/share/file-index/` (`index.db`, logs, audit log,
 `thumbs/` and `previews/` caches for the browse UI). To remove every trace of
@@ -254,9 +255,9 @@ agent CLI ← search/organize tools ← index
 .venv/bin/pytest
 ```
 
-214 tests, no GPU or network required — models and Whisper are mocked, and the
+823 tests, no GPU or network required — models and Whisper are mocked, and the
 7 tests that need real ffmpeg generate their own clips and skip when it is
-absent (207 pass and 7 skip without it).
+absent (816 pass and 7 skip without it).
 
 - **Indexing**: crawler incremental logic (unchanged/modified/moved/deleted,
   excludes, symlinks), chunking, queue kill/resume, tier-2 priority ordering,
@@ -273,3 +274,6 @@ absent (207 pass and 7 skip without it).
   HEIC/MOV previews, pre-warm status/stop, Host validation), the control panel
   (settings writes, the job runner, CSRF gating), `reindex` version comparison
   and routing, and the watcher.
+- **Config writes**: CLI and browser edits never overwrite each other, failed
+  writes leave the old file and no temporary file, the lock, file mode and
+  symlinks are kept, and malformed `roots`/`excludes` are refused.
