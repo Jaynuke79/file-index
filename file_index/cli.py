@@ -121,7 +121,11 @@ def init() -> None:
             "Install with: sudo apt install ffmpeg[/yellow]"
         )
 
-    path = cfg.save()
+    try:
+        path = cfg.save()
+    except ConfigError as e:
+        console.print(f"[red]{e}[/red] — config not written")
+        raise typer.Exit(1)
     console.print(f"\nConfig written to [bold]{path}[/bold]. Next: [bold]file-index scan[/bold]")
 
 

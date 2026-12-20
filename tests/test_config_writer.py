@@ -7,6 +7,7 @@ import os
 import re
 import stat
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -519,20 +520,294 @@ def test_cli_exclude_calls_update_config(saved, spy, monkeypatch):
     assert spy == [("file_index.crawler", cfg.config_path)]
 
 
-def test_no_production_module_writes_config_directly():
-    offenders = []
+def _production_lines():
     for path in sorted(PACKAGE.rglob("*.py")):
         if path.name == "config.py":
             continue
         for n, line in enumerate(path.read_text().splitlines(), 1):
-            if re.search(r"\b(cfg|config)\.save\(", line):
-                offenders.append((path.name, n))
+            yield path.name, n, line
+
+
+def test_no_production_module_writes_config_directly():
+    saves = [(name, n) for name, n, line in _production_lines() if re.search(r"\.save\(", line)]
+    saves = [(name, n) for name, n in saves if name not in ("web.py", "image.py", "pdf.py")]
     cli_lines = (PACKAGE / "cli.py").read_text().splitlines()
     init_start = next(n for n, line in enumerate(cli_lines, 1) if line.startswith("def init("))
     init_end = next(
         n for n, line in enumerate(cli_lines, 1) if n > init_start and line.startswith("@app.")
     )
-
-    assert len(offenders) == 1
-    name, line = offenders[0]
+    assert len(saves) == 1
+    name, line = saves[0]
     assert name == "cli.py" and init_start < line < init_end
+
+
+def test_only_config_py_serializes_yaml():
+    offenders = [
+        f"{name}:{n}"
+        for name, n, line in _production_lines()
+        if re.search(r"^\s*(import yaml|from yaml)|\byaml\.\w+\(", line)
+    ]
+    assert offenders == []
+
+
+def test_config_path_is_only_read_or_passed_to_update_config():
+    uses = [
+        (name, line.strip())
+        for name, _n, line in _production_lines()
+        if re.search(r"config_path|CONFIG_PATH|CONFIG_DIR", line)
+    ]
+    assert uses == [
+        ("control.py", '"config_path": str(cfg.config_path),'),
+        ("control.py", "update_config(cfg.config_path, change, sync=cfg)"),
+        ("crawler.py", "update_config(config.config_path, add, sync=config)"),
+        (
+            "ui.py",
+            '"Only these directories are ever read. Changes are written to " + s.config_path +',
+        ),
+    ]
+
+
+# ---------- review round 1 ----------
+
+
+def _deleted_rows(index):
+    index.commit()
+    return index.db.execute("SELECT count(*) FROM files WHERE deleted=1").fetchone()[0]
+
+
+BREAKS = ["broken_yaml", "invalid_utf8", "readonly_dir"]
+
+
+@pytest.fixture
+def breaker(saved):
+    cfg, index, root = saved
+    (root / "a.log").write_text("made-up log line")
+    crawler.Crawler(cfg, index).crawl()
+    index.commit()
+    directory = cfg.config_path.parent
+
+    def apply(case):
+        if case == "broken_yaml":
+            cfg.config_path.write_text("roots: [unclosed\n")
+        elif case == "invalid_utf8":
+            cfg.config_path.write_bytes(b"roots: [\xff\xfe]\n")
+        else:
+            if os.geteuid() == 0:
+                pytest.skip("root ignores directory permissions")
+            os.chmod(directory, 0o555)
+        return cfg.config_path.read_bytes()
+
+    yield apply
+    os.chmod(directory, 0o755)
+
+
+@pytest.mark.parametrize("case", BREAKS)
+def test_browser_write_on_a_broken_config_is_400(server, breaker, case):
+    base, handler, cfg, index = server
+    before = breaker(case)
+    names = _dir_names(cfg.config_path)
+
+    status, body = _post(base, handler, "/api/excludes", {"pattern": "*.log"})
+
+    assert status == 400, body
+    assert "Traceback" not in body["error"]
+    assert cfg.config_path.read_bytes() == before
+    assert _deleted_rows(index) == 0
+    assert _dir_names(cfg.config_path) == names
+
+
+def _assert_clean_exit_1(result):
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Traceback" not in result.output
+
+
+@pytest.mark.parametrize("case", BREAKS)
+def test_cli_exclude_on_a_config_broken_after_load_exits_cleanly(saved, breaker, monkeypatch, case):
+    cfg, index, _root = saved
+    stale = load_config(cfg.config_path)
+    before = breaker(case)
+    names = _dir_names(cfg.config_path)
+    monkeypatch.setattr(cli, "_load", lambda: (stale, index))
+
+    result = CliRunner().invoke(cli.app, ["exclude", "*.log", "--yes"])
+
+    _assert_clean_exit_1(result)
+    assert "nothing changed" in result.output
+    assert cfg.config_path.read_bytes() == before
+    assert _dir_names(cfg.config_path) == names
+    assert _deleted_rows(index) == 0
+
+
+@pytest.mark.parametrize("case", BREAKS)
+def test_cli_exclude_through_the_real_load_exits_cleanly(saved, breaker, monkeypatch, case):
+    cfg, index, _root = saved
+    before = breaker(case)
+    monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", cfg.config_path)
+
+    result = CliRunner().invoke(cli.app, ["exclude", "*.log", "--yes"])
+
+    _assert_clean_exit_1(result)
+    assert cfg.config_path.read_bytes() == before
+    assert _deleted_rows(index) == 0
+
+
+@pytest.mark.parametrize(
+    "content", [b"roots: [unclosed\n", b"roots: [\xff\xfe]\n"], ids=["yaml", "utf8"]
+)
+def test_load_turns_parse_and_decode_errors_into_config_error(tmp_path, content):
+    path = tmp_path / "config.yaml"
+    path.write_bytes(content)
+    with pytest.raises(ConfigError, match=str(path)):
+        load_config(path)
+
+
+def test_save_into_a_readonly_directory_is_a_config_error(tmp_env):
+    cfg, _index, _root = tmp_env
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    directory = cfg.config_path.parent
+    os.chmod(directory, 0o555)
+    try:
+        with pytest.raises(ConfigError):
+            cfg.save()
+    finally:
+        os.chmod(directory, 0o755)
+    assert not cfg.config_path.exists()
+
+
+def test_directory_is_fsynced_after_the_replace(saved, monkeypatch):
+    cfg, _index, _root = saved
+    real_fsync, real_replace = os.fsync, os.replace
+    events = []
+
+    def fsync(fd):
+        events.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
+        return real_fsync(fd)
+
+    def replace(src, dst):
+        events.append("replace")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    control.add_exclude(cfg, "*.durable")
+
+    assert events == ["fsync-file", "replace", "fsync-dir"]
+
+
+def test_browse_keeps_reporting_the_data_dir_it_serves(server, tmp_path):
+    base, handler, cfg, _index = server
+    bound = cfg.data_dir
+    raw = yaml.safe_load(cfg.config_path.read_text())
+    raw["data_dir"] = str(tmp_path / "elsewhere")
+    cfg.config_path.write_text(yaml.safe_dump(raw))
+
+    status, body = _post(base, handler, "/api/settings/limits", {"values": {"max_retries": 6}})
+    assert status == 200, body
+
+    with urllib.request.urlopen(f"{base}/api/settings") as r:
+        settings = json.loads(r.read())
+    assert settings["data_dir"] == str(bound)
+    assert handler.config.data_dir == bound
+    assert handler.config.limits.max_retries == 6
+    assert yaml.safe_load(cfg.config_path.read_text())["data_dir"] == str(tmp_path / "elsewhere")
+
+
+RACER = """
+import sys, time
+from pathlib import Path
+from file_index import control
+from file_index.config import load_config
+
+config_path, ready, go, pattern = map(Path, sys.argv[1:5])
+cfg = load_config(config_path)
+ready.touch()
+deadline = time.monotonic() + 20
+while not go.exists():
+    if time.monotonic() > deadline:
+        sys.exit("never released")
+    time.sleep(0.01)
+control.add_exclude(cfg, str(pattern))
+"""
+
+
+def test_separate_processes_all_land(saved, tmp_path):
+    import subprocess
+    import sys
+
+    cfg, _index, _root = saved
+    gate = tmp_path / "gate"
+    gate.mkdir()
+    go = gate / "go"
+    n = 4
+    procs = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                RACER,
+                str(cfg.config_path),
+                str(gate / f"ready{i}"),
+                str(go),
+                f"*.p{i}",
+            ],
+            cwd=PACKAGE.parent,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for i in range(n)
+    ]
+    try:
+        deadline = time.monotonic() + 30
+        while not all((gate / f"ready{i}").exists() for i in range(n)):
+            assert time.monotonic() < deadline, "children never loaded the config"
+            assert all(p.poll() is None for p in procs), [p.stderr.read() for p in procs]
+            time.sleep(0.01)
+        go.touch()
+        errors = [p.communicate(timeout=30)[1] for p in procs]
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+
+    assert [p.returncode for p in procs] == [0] * n, errors
+    excludes = load_config(cfg.config_path).excludes
+    assert all(f"*.p{i}" in excludes for i in range(n))
+
+
+class _NoOllama:
+    def __init__(self, url):
+        pass
+
+    def ping(self):
+        return False
+
+
+@pytest.mark.parametrize("writable", [True, False], ids=["writes", "readonly_dir"])
+def test_init_writes_atomically_or_exits_cleanly(tmp_path, monkeypatch, writable):
+    if not writable and os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
+    root = tmp_path / "root"
+    root.mkdir()
+    conf_dir = tmp_path / "conf"
+    conf_dir.mkdir()
+    path = conf_dir / "config.yaml"
+    monkeypatch.setattr(config_mod, "DEFAULT_CONFIG_PATH", path)
+    monkeypatch.setattr(cli, "OllamaClient", _NoOllama)
+    if not writable:
+        os.chmod(conf_dir, 0o555)
+    try:
+        result = CliRunner().invoke(cli.app, ["init"], input=f"{root}\n\nn\n")
+    finally:
+        os.chmod(conf_dir, 0o755)
+
+    if writable:
+        assert result.exit_code == 0, result.output
+        assert load_config(path).roots == [root.resolve()]
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    else:
+        _assert_clean_exit_1(result)
+        assert "config not written" in result.output
+        assert not path.exists()
+    assert [p.name for p in conf_dir.iterdir()] == (["config.yaml"] if writable else [])

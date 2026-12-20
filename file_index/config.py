@@ -208,7 +208,10 @@ class Config:
         there. Only for creating a config (`init`, tests): every edit of an
         existing config goes through `update_config`, which re-reads first."""
         path = path or self.config_path
-        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ConfigError(f"Cannot create config directory {path.parent}: {e}") from e
         _check_lists(self)
         text = _dump(self)
         _parse(yaml.safe_load(text), path, check_dirs=False)
@@ -341,8 +344,18 @@ def _string_list(key: str, value: object) -> list[str]:
 
 
 def _read_raw(path: Path) -> dict:
-    with open(path) as f:
-        raw = yaml.safe_load(f)
+    try:
+        with open(path) as f:
+            raw = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        problem = getattr(e, "problem", None) or "parse error"
+        raise ConfigError(f"Config at {path} is not valid YAML{where}: {problem}") from e
+    except UnicodeDecodeError as e:
+        raise ConfigError(f"Config at {path} is not valid UTF-8 text") from e
+    except OSError as e:
+        raise ConfigError(f"Cannot read config at {path}: {e.strerror or e}") from e
     if raw is None:
         return {}
     if not isinstance(raw, dict):
@@ -455,6 +468,7 @@ def _parse(raw: dict, path: Path, check_dirs: bool = True) -> Config:
 
 NEW_CONFIG_MODE = 0o600
 LOCK_TIMEOUT_S = 10.0
+BOUND_AT_START = frozenset({"data_dir"})
 
 
 def _check_lists(cfg: Config) -> None:
@@ -475,6 +489,8 @@ def _mode_of(target: str, default: int) -> int:
         return stat.S_IMODE(os.stat(target).st_mode)
     except FileNotFoundError:
         return default
+    except OSError as e:
+        raise ConfigError(f"Cannot stat config at {target}: {e.strerror or e}") from e
 
 
 @contextlib.contextmanager
@@ -484,7 +500,10 @@ def _config_lock(directory: str) -> Iterator[int]:
     file behind. Separate open()s conflict, so this serializes threads of one
     process (browse) as well as separate processes (CLI)."""
     timeout = LOCK_TIMEOUT_S
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as e:
+        raise ConfigError(f"Cannot open config directory {directory}: {e.strerror or e}") from e
     try:
         deadline = time.monotonic() + timeout
         while True:
@@ -498,14 +517,21 @@ def _config_lock(directory: str) -> Iterator[int]:
                         f"{directory}"
                     ) from None
                 time.sleep(0.05)
+            except OSError as e:
+                raise ConfigError(f"Cannot lock config directory {directory}: {e}") from e
         yield fd
     finally:
         os.close(fd)
 
 
 def _replace_file(target: str, text: str, mode: int, dir_fd: int) -> None:
+    """Atomic replace. Needs a writable directory; owner, group, hard links
+    and extended attributes of the old file are not carried over."""
     directory, name = os.path.split(target)
-    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+    except OSError as e:
+        raise ConfigError(f"Cannot write config in {directory}: {e.strerror or e}") from e
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
@@ -513,10 +539,14 @@ def _replace_file(target: str, text: str, mode: int, dir_fd: int) -> None:
             os.fchmod(f.fileno(), mode)
             os.fsync(f.fileno())
         os.replace(tmp, target)
-    except BaseException:
+    except BaseException as e:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
+        if isinstance(e, OSError):
+            raise ConfigError(f"Cannot write config at {target}: {e.strerror or e}") from e
         raise
+    # The new file is already in place here, so a failed directory fsync is
+    # logged rather than reported as a failed write.
     try:
         os.fsync(dir_fd)
     except OSError as e:
@@ -532,10 +562,12 @@ def update_config(
     Under the directory lock: re-read the file, let `fn` change the fresh
     copy, validate the result exactly as it will be written, then write a
     temporary file beside it, fsync it and os.replace it over the old one,
-    keeping the file mode. Any exception from `fn`, validation or the write
-    leaves the old file byte-identical. Roots are not required to exist here,
-    so a root that vanished from disk can still be removed. `sync`, if given,
-    is updated in place to the result while the lock is still held."""
+    keeping the file mode. Any exception from `fn` (passed through as is),
+    validation or the read, lock or write (as ConfigError) leaves the old file
+    byte-identical. Roots are not required to exist here, so a root that
+    vanished from disk can still be removed. `sync`, if given, is updated in
+    place to the result while the lock is still held, except `data_dir`: the
+    caller's index and caches stay bound to the one it started with."""
     target = os.path.realpath(path)
     with _config_lock(os.path.dirname(target)) as dir_fd:
         if not os.path.exists(target):
@@ -550,5 +582,6 @@ def update_config(
             _replace_file(target, text, _mode_of(target, NEW_CONFIG_MODE), dir_fd)
         if sync is not None:
             for f in dataclasses.fields(Config):
-                setattr(sync, f.name, getattr(result, f.name))
+                if f.name not in BOUND_AT_START:
+                    setattr(sync, f.name, getattr(result, f.name))
     return result
