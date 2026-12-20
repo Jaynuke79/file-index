@@ -154,7 +154,15 @@ without code changes: model names, Ollama URL, roots, exclude globs, chunk
 sizes, tier-2 priority order (default: images, then audio, then video; newest
 first), Whisper device/precision. After changing a model name, run
 [`file-index reindex`](#architecture) so existing files are re-extracted with
-it.
+it. `roots` and `excludes` must be lists of non-empty strings: a blank value or
+a single string (`excludes: "*.log"`) is refused at load rather than guessed at.
+
+Every write — `exclude`, and each edit in the browse settings tab — takes a
+lock on the config directory, re-reads `config.yaml`, applies its one change
+and atomically replaces the file (temporary file, fsync, rename; the file
+mode is kept). A CLI edit made while the browser is open is therefore never
+overwritten by a later browser save, and a reader never sees a half-written
+file. `init` writes a whole new config the same atomic way, mode `0600`.
 
 Data lives in `~/.local/share/file-index/` (`index.db`, logs, audit log,
 `thumbs/` and `previews/` caches for the browse UI). To remove every trace of

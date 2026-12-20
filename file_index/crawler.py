@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config
+from .config import Config, update_config
 from .index import PENDING_DEEP, PENDING_METADATA, Index
 
 log = logging.getLogger("file_index.crawler")
@@ -139,9 +139,16 @@ def apply_exclude(config: Config, index: Index, pattern: str) -> tuple[str, int,
     Index-only: never touches files on disk. A directory argument excludes
     everything under it. Returns (normalized_pattern, files_removed,
     pending_deep_skipped). Reversible: drop the pattern from config.yaml and
-    re-run `scan` — extractions on soft-deleted rows are retained.
+    re-run `scan` — extractions on soft-deleted rows are retained. The config
+    is written first, so a refused write (ConfigError) leaves the index as it was.
     """
     pattern = exclude_pattern(pattern)
+
+    def add(fresh: Config) -> None:
+        if pattern not in fresh.excludes:
+            fresh.excludes = [*fresh.excludes, pattern]
+
+    update_config(config.config_path, add, sync=config)
     removed = pending = 0
     for row in index.db.execute(
         "SELECT f.id, f.path, q.status FROM files f "
@@ -152,9 +159,6 @@ def apply_exclude(config: Config, index: Index, pattern: str) -> tuple[str, int,
             removed += 1
             if row["status"] == PENDING_DEEP:
                 pending += 1
-    if pattern not in config.excludes:
-        config.excludes.append(pattern)
-        config.save()
     index.audit(
         "exclude", None, None, f"pattern={pattern} removed={removed} pending_skipped={pending}"
     )

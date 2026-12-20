@@ -526,7 +526,11 @@ def exclude(
     ):
         console.print("aborted — nothing changed")
         return
-    norm, removed, pending = apply_exclude(cfg, index, pattern)
+    try:
+        norm, removed, pending = apply_exclude(cfg, index, pattern)
+    except ConfigError as e:
+        console.print(f"[red]{e}[/red] — nothing changed")
+        raise typer.Exit(1)
     console.print(
         f"excluded [bold]{norm}[/bold]: [green]{removed} removed from index[/green] "
         f"({pending} skipped from the deep queue); future scans will skip it"

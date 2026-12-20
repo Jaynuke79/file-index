@@ -6,13 +6,24 @@ can be swapped without code changes.
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import errno
+import fcntl
+import logging
 import math
 import os
 import re
+import stat
+import tempfile
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_DIR = Path(
     os.environ.get("FILE_INDEX_CONFIG_DIR", "~/.config/file-index")
@@ -193,10 +204,16 @@ class Config:
         }
 
     def save(self, path: Path | None = None) -> Path:
+        """Replace the whole file with this config, without reading what is
+        there. Only for creating a config (`init`, tests): every edit of an
+        existing config goes through `update_config`, which re-reads first."""
         path = path or self.config_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
-            yaml.safe_dump(self.to_dict(), f, sort_keys=False)
+        text = _dump(self)
+        _parse(yaml.safe_load(text), path, check_dirs=False)
+        target = os.path.realpath(path)
+        with _config_lock(os.path.dirname(target)) as dir_fd:
+            _replace_file(target, text, _mode_of(target, NEW_CONFIG_MODE), dir_fd)
         return path
 
 
@@ -312,22 +329,46 @@ def _section(raw: dict, name: str) -> dict:
     return section
 
 
+def _string_list(key: str, value: object) -> list[str]:
+    error = ConfigError(f"{key} must be a list of non-empty strings, got {value!r}")
+    if not isinstance(value, list):
+        raise error
+    for item in value:
+        if not isinstance(item, str) or not item.strip() or "\x00" in item:
+            raise error
+    return list(value)
+
+
+def _read_raw(path: Path) -> dict:
+    with open(path) as f:
+        raw = yaml.safe_load(f)
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"Config at {path} must be a mapping, got {type(raw).__name__}")
+    return raw
+
+
 def load_config(path: Path | None = None) -> Config:
     path = path or DEFAULT_CONFIG_PATH
     if not path.exists():
         raise ConfigError(f"No config found at {path}. Run `file-index init` first.")
-    with open(path) as f:
-        raw = yaml.safe_load(f) or {}
+    cfg = _parse(_read_raw(path), path)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    return cfg
 
+
+def _parse(raw: dict, path: Path, check_dirs: bool = True) -> Config:
     cfg = Config()
     cfg.config_path = path
-    cfg.roots = [Path(r).expanduser() for r in raw.get("roots", [])]
+    cfg.roots = [Path(r).expanduser() for r in _string_list("roots", raw.get("roots", []))]
     if not cfg.roots:
         raise ConfigError(f"Config at {path} has no whitelisted roots.")
-    for r in cfg.roots:
-        if not r.is_dir():
-            raise ConfigError(f"Whitelisted root does not exist or is not a directory: {r}")
-    cfg.excludes = raw.get("excludes", list(DEFAULT_EXCLUDES))
+    if check_dirs:
+        for r in cfg.roots:
+            if not r.is_dir():
+                raise ConfigError(f"Whitelisted root does not exist or is not a directory: {r}")
+    cfg.excludes = _string_list("excludes", raw.get("excludes", list(DEFAULT_EXCLUDES)))
     cfg.data_dir = Path(raw.get("data_dir", str(DEFAULT_DATA_DIR))).expanduser()
 
     m = raw.get("models", {})
@@ -408,5 +449,94 @@ def load_config(path: Path | None = None) -> Config:
         transcript_workers=deep_int("transcript_workers", 1, WORKERS_MAX),
         summary_workers=deep_int("summary_workers", 1, WORKERS_MAX),
     )
-    cfg.data_dir.mkdir(parents=True, exist_ok=True)
     return cfg
+
+
+NEW_CONFIG_MODE = 0o600
+LOCK_TIMEOUT_S = 10.0
+
+
+def _dump(cfg: Config) -> str:
+    return yaml.safe_dump(cfg.to_dict(), sort_keys=False)
+
+
+def _mode_of(target: str, default: int) -> int:
+    try:
+        return stat.S_IMODE(os.stat(target).st_mode)
+    except FileNotFoundError:
+        return default
+
+
+@contextlib.contextmanager
+def _config_lock(directory: str, timeout: float = LOCK_TIMEOUT_S) -> Iterator[int]:
+    """Exclusive flock on the config's directory. Locking the directory, not
+    the file, survives os.replace swapping the file's inode and leaves no lock
+    file behind. Separate open()s conflict, so this serializes threads of one
+    process (browse) as well as separate processes (CLI)."""
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ConfigError(
+                        f"Timed out after {timeout:g}s waiting for another config write in "
+                        f"{directory}"
+                    ) from None
+                time.sleep(0.05)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _replace_file(target: str, text: str, mode: int, dir_fd: int) -> None:
+    directory, name = os.path.split(target)
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+    try:
+        os.fsync(dir_fd)
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.EBADF):
+            log.warning("config written but directory fsync failed: %s", e)
+
+
+def update_config(
+    path: Path, fn: Callable[[Config], None], *, sync: Config | None = None
+) -> Config:
+    """Apply one change to the config file and return what is now on disk.
+
+    Under the directory lock: re-read the file, let `fn` change the fresh
+    copy, validate the result exactly as it will be written, then write a
+    temporary file beside it, fsync it and os.replace it over the old one,
+    keeping the file mode. Any exception from `fn`, validation or the write
+    leaves the old file byte-identical. Roots are not required to exist here,
+    so a root that vanished from disk can still be removed. `sync`, if given,
+    is updated in place to the result while the lock is still held."""
+    target = os.path.realpath(path)
+    with _config_lock(os.path.dirname(target)) as dir_fd:
+        if not os.path.exists(target):
+            raise ConfigError(f"No config found at {path}. Run `file-index init` first.")
+        fresh = _parse(_read_raw(Path(target)), path, check_dirs=False)
+        before = _dump(fresh)
+        fn(fresh)
+        text = _dump(fresh)
+        result = _parse(yaml.safe_load(text), path, check_dirs=False)
+        if text != before:
+            _replace_file(target, text, _mode_of(target, NEW_CONFIG_MODE), dir_fd)
+        if sync is not None:
+            for f in dataclasses.fields(Config):
+                setattr(sync, f.name, getattr(result, f.name))
+    return result

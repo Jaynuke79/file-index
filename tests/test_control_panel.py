@@ -30,6 +30,7 @@ def cfg(tmp_path):
     c.data_dir = tmp_path / "state"
     c.data_dir.mkdir()
     c.config_path = tmp_path / "config.yaml"
+    c.save()
     return c
 
 
@@ -174,6 +175,7 @@ def test_stop_unknown_job():
 @pytest.fixture
 def server(tmp_env):
     cfg, index, _root = tmp_env
+    cfg.save()
     index.commit()
     srv = make_server(cfg, host="127.0.0.1", port=0)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
