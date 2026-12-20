@@ -256,20 +256,21 @@ def test_post_with_csrf_succeeds(server, tmp_path):
     assert str(newdir.resolve()) in [str(r) for r in load_config(cfg.config_path).roots]
 
 
-def test_page_embeds_the_token_and_writable_flag(server):
+def test_page_embeds_the_token(server):
     base, handler, _cfg = server
     with urllib.request.urlopen(base + "/") as r:
         page = r.read().decode()
     assert handler.csrf_token in page
     assert "__CSRF_TOKEN__" not in page  # placeholder substituted
-    assert "const WRITABLE = true" in page
+    assert "WRITABLE" not in page
+    assert "Read-only" not in page
 
 
 def test_settings_and_status_endpoints(server):
     base, _handler, cfg = server
     status, s = _req(base + "/api/settings")
     assert status == 200
-    assert s["writable"] is True
+    assert "writable" not in s
     assert s["roots"] == [str(r) for r in cfg.roots]
     assert "video_dedup_distance" in s["editable"]["deep"]
 
@@ -284,33 +285,6 @@ def test_fs_endpoint_lists_directories(server, tmp_path):
     status, d = _req(base + "/api/fs?path=" + str(tmp_path))
     assert status == 200
     assert "pickme" in d["dirs"]
-
-
-def test_non_loopback_bind_disables_writes(tmp_env, tmp_path):
-    """Binding beyond loopback must not hand out config edits or job control."""
-    cfg, _index, _root = tmp_env
-    srv = make_server(cfg, host="0.0.0.0", port=0)
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
-    try:
-        base = f"http://127.0.0.1:{srv.server_address[1]}"
-        handler = srv.RequestHandlerClass
-        assert handler.writable is False
-        newdir = tmp_path / "nope"
-        newdir.mkdir()
-        status, body = _req(
-            f"{base}/api/roots",
-            "POST",
-            {"path": str(newdir)},
-            {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
-        )
-        assert status == 403
-        assert "read-only" in body["error"]
-        with urllib.request.urlopen(base + "/") as r:
-            assert "const WRITABLE = false" in r.read().decode()
-    finally:
-        srv.shutdown()
-        srv.server_close()
 
 
 def test_settings_errors_are_reported_as_400(server):
@@ -334,3 +308,412 @@ def test_unknown_post_route_is_404(server):
         {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
     )
     assert status == 404
+
+
+# ---------- one request per connection for writes ----------
+
+
+def _post_variants(port, token):
+    smuggled = b"GET /api/settings HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % port
+    host = b"Host: 127.0.0.1:%d\r\n" % port
+    tok = b"X-CSRF-Token: " + token.encode() + b"\r\n"
+    ctype = b"Content-Type: application/json\r\n"
+    length = b"Content-Length: %d\r\n" % len(smuggled)
+    chunk_framed = b"%x\r\n" % len(smuggled) + smuggled + b"\r\n0\r\n\r\n"
+    return {
+        "no-token": host + ctype + length + b"\r\n" + smuggled,
+        "foreign-host": b"Host: evil.example\r\n" + tok + ctype + length + b"\r\n" + smuggled,
+        "too-large": host + tok + ctype + b"Content-Length: 1048577\r\n\r\n" + smuggled,
+        "negative-length": host + tok + ctype + b"Content-Length: -5\r\n\r\n" + smuggled,
+        "non-numeric-length": host + tok + ctype + b"Content-Length: abc\r\n\r\n" + smuggled,
+        "chunked-framed": host + tok + ctype + b"Transfer-Encoding: chunked\r\n\r\n" + chunk_framed,
+        "chunked-raw": host + tok + ctype + b"Transfer-Encoding: chunked\r\n\r\n" + smuggled,
+    }
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "no-token",
+        "foreign-host",
+        "too-large",
+        "negative-length",
+        "non-numeric-length",
+        "chunked-framed",
+        "chunked-raw",
+    ],
+)
+def test_rejected_post_closes_connection(server, variant):
+    from rawhttp import assert_closed_after, connect, read_response
+
+    base, handler, _cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    head_and_body = _post_variants(port, handler.csrf_token)[variant]
+    with connect(port) as sock:
+        sock.sendall(b"POST /api/roots HTTP/1.1\r\n" + head_and_body)
+        status, headers, _body, leftover = read_response(sock)
+        assert status in (400, 403)
+        assert headers.get("connection") == ["close"]
+        assert_closed_after(sock, leftover)
+
+
+def test_successful_post_closes_connection(server):
+    from rawhttp import assert_closed_after, connect, read_response
+
+    base, handler, _cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    request = (
+        b"POST /api/prewarm/stop HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n" % port
+        + b"X-CSRF-Token: "
+        + handler.csrf_token.encode()
+        + b"\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    )
+    with connect(port) as sock:
+        sock.sendall(request)
+        status, headers, _body, leftover = read_response(sock)
+        assert status == 200
+        assert headers.get("connection") == ["close"]
+        assert_closed_after(sock, leftover)
+
+
+def test_empty_csrf_token_refuses_posts(server, tmp_path):
+    base, handler, cfg = server
+    cfg.save()
+    handler.csrf_token = ""
+    newdir = tmp_path / "sneaky"
+    newdir.mkdir()
+
+    status, body = _req(
+        f"{base}/api/roots", "POST", {"path": str(newdir)}, {"Content-Type": "application/json"}
+    )
+    assert status == 403, body
+    status, _ = _req(
+        f"{base}/api/roots",
+        "POST",
+        {"path": str(newdir)},
+        {"Content-Type": "application/json", "X-CSRF-Token": ""},
+    )
+    assert status == 403
+    assert load_config(cfg.config_path).roots == cfg.roots
+
+
+@pytest.mark.parametrize("sent", ["\xe9", "\xe9" * 43, "\x00", " "])
+def test_odd_csrf_header_is_403_not_500(server, sent):
+    base, _handler, _cfg = server
+    status, body = _req(
+        f"{base}/api/prewarm/stop",
+        "POST",
+        {},
+        {"Content-Type": "application/json", "X-CSRF-Token": sent},
+    )
+    assert status == 403, body
+
+
+# ---------- job requests: exactly {"name": <str>} ----------
+
+
+@pytest.fixture
+def echo_jobs(monkeypatch):
+    """Job argv becomes a harmless `echo`, so a test that fails open spawns nothing real."""
+    from file_index import jobs as jobs_mod
+
+    monkeypatch.setattr(jobs_mod, "_cli_argv", lambda args: ["echo", *args])
+
+
+def _post_job(base, handler, body):
+    return _req(
+        f"{base}/api/jobs",
+        "POST",
+        body,
+        {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+    )
+
+
+def test_job_args_rejected(server, echo_jobs):
+    base, handler, _cfg = server
+    status, body = _post_job(base, handler, {"name": "scan", "args": ["--help"]})
+    assert status == 400
+    assert "arguments" in body["error"]
+    assert handler.jobs.list() == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": ["scan"]},
+        {"name": {"scan": 1}},
+        {"name": None},
+        {"name": 1},
+        {"name": "scan", "x": 1},
+        {"name": "scan", "args": []},
+        {"name": "scan", "args": None},
+        {},
+        {"name": ""},
+        {"name": "scan\x00"},
+        {"name": "SCAN"},
+    ],
+)
+def test_job_body_schema(server, echo_jobs, body):
+    base, handler, _cfg = server
+    status, resp = _post_job(base, handler, body)
+    assert status == 400, resp
+    assert handler.jobs.list() == []
+
+
+def test_job_name_only_starts(server, echo_jobs):
+    base, handler, _cfg = server
+    status, resp = _post_job(base, handler, {"name": "scan"})
+    assert status == 201, resp
+    assert [j["name"] for j in handler.jobs.list()] == ["scan"]
+
+
+def test_failed_launch_leaves_no_phantom_job(monkeypatch):
+    from file_index import jobs as jobs_mod
+
+    calls = []
+
+    def boom(*a, **k):
+        calls.append(a)
+        raise TypeError("expected str, bytes or os.PathLike object, not int")
+
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", boom)
+    runner = JobRunner()
+    with pytest.raises(JobError, match="could not start scan"):
+        runner.start("scan")
+    assert runner.active() is None
+    assert runner.list() == []
+    with pytest.raises(JobError, match="could not start scan"):
+        runner.start("scan")
+    assert len(calls) == 2
+
+
+def test_jobrunner_start_takes_no_extra(monkeypatch):
+    from file_index import jobs as jobs_mod
+
+    calls = []
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", lambda *a, **k: calls.append(a))
+    with pytest.raises(TypeError):
+        JobRunner().start("scan", ["--force"])
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", [["scan"], None, 1])
+def test_jobrunner_start_refuses_non_string_name(name):
+    with pytest.raises(JobError, match="unknown job"):
+        JobRunner().start(name)
+
+
+def test_concurrent_starts_launch_one_job(monkeypatch):
+    """The busy check, the launch and the registration happen as one step, so
+    two simultaneous requests cannot both pass the check while a slow launch
+    is still in progress."""
+    import time
+
+    from file_index import jobs as jobs_mod
+
+    launches = []
+
+    class SlowProc:
+        pid = 0
+        stdout = iter(())
+
+        def __init__(self, *a, **k):
+            launches.append(a)
+            time.sleep(0.3)
+
+        def wait(self):
+            time.sleep(2)
+            return 0
+
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", SlowProc)
+    runner = JobRunner()
+    results = []
+
+    def go():
+        try:
+            results.append(runner.start("scan"))
+        except JobError as e:
+            results.append(e)
+
+    threads = [threading.Thread(target=go) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert len(launches) == 1
+    assert sum(isinstance(r, JobError) for r in results) == 1
+
+
+# ---------- POST bodies the server cannot read are refused ----------
+
+_LIMITS_BODY = json.dumps({"values": {"max_retries": 7}}).encode()
+
+
+def _framings(body: bytes) -> dict[str, bytes]:
+    n = len(body)
+    digits = str(n)
+    chunked = b"%x\r\n" % n + body + b"\r\n0\r\n\r\n"
+    return {
+        "chunked": b"Transfer-Encoding: chunked\r\n\r\n" + chunked,
+        "chunked-with-length": b"Transfer-Encoding: chunked\r\nContent-Length: %d\r\n\r\n" % n
+        + body,
+        "zero-then-n": b"Content-Length: 0\r\nContent-Length: %d\r\n\r\n" % n + body,
+        "n-twice": b"Content-Length: %d\r\nContent-Length: %d\r\n\r\n" % (n, n) + body,
+        "negative": b"Content-Length: -5\r\n\r\n" + body,
+        "plus-sign": b"Content-Length: +%d\r\n\r\n" % n + body,
+        "underscore": f"Content-Length: {digits[0]}_{digits[1:]}\r\n\r\n".encode() + body,
+        "trailing-space": b"Content-Length: %d \r\n\r\n" % n + body,
+        "non-ascii-digits": "Content-Length: ３０\r\n\r\n".encode() + body,
+    }
+
+
+def _raw_post(port: int, token: str, path: str, rest: bytes) -> tuple[int, dict, dict]:
+    from rawhttp import connect, read_response
+
+    head = (
+        b"POST " + path.encode() + b" HTTP/1.1\r\n"
+        b"Host: 127.0.0.1:%d\r\n"
+        % port
+        + b"X-CSRF-Token: "
+        + token.encode()
+        + b"\r\nContent-Type: application/json\r\n"
+    )
+    with connect(port) as sock:
+        sock.sendall(head + rest)
+        status, headers, body, _leftover = read_response(sock)
+    return status, headers, json.loads(body)
+
+
+def test_well_framed_settings_post_applies(server):
+    base, handler, cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    rest = b"Content-Length: %d\r\n\r\n" % len(_LIMITS_BODY) + _LIMITS_BODY
+    status, _headers, body = _raw_post(port, handler.csrf_token, "/api/settings/limits", rest)
+    assert status == 200, body
+    assert load_config(cfg.config_path).limits.max_retries == 7
+
+
+@pytest.mark.parametrize("framing", sorted(_framings(b"").keys()))
+def test_unreadable_post_body_is_400_and_changes_nothing(server, framing):
+    base, handler, cfg = server
+    cfg.save()
+    before = cfg.config_path.read_bytes()
+    port = int(base.rsplit(":", 1)[1])
+    rest = _framings(_LIMITS_BODY)[framing]
+    status, headers, body = _raw_post(port, handler.csrf_token, "/api/settings/limits", rest)
+    assert status == 400, body
+    assert headers.get("connection") == ["close"]
+    assert cfg.config_path.read_bytes() == before
+
+
+def test_chunked_job_stop_is_refused(server):
+    base, handler, _cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    calls = []
+
+    class Stopped:
+        def summary(self):
+            return {"id": 1}
+
+    class FakeRunner:
+        def stop(self, job_id, force=False):
+            calls.append((job_id, force))
+            return Stopped()
+
+    handler.jobs = FakeRunner()
+    rest = _framings(b'{"force": true}')["chunked"]
+    status, _headers, body = _raw_post(port, handler.csrf_token, "/api/jobs/1/stop", rest)
+    assert status == 400, body
+    assert calls == []
+
+
+@pytest.mark.parametrize("order", ["allowed-first", "foreign-first", "allowed-twice"])
+def test_duplicate_host_header_refuses_post(server, order):
+    from rawhttp import connect, read_response
+
+    base, handler, _cfg = server
+    port = int(base.rsplit(":", 1)[1])
+    allowed = b"Host: 127.0.0.1:%d\r\n" % port
+    foreign = b"Host: evil.example\r\n"
+    hosts = {
+        "allowed-first": allowed + foreign,
+        "foreign-first": foreign + allowed,
+        "allowed-twice": allowed + allowed,
+    }[order]
+    request = (
+        b"POST /api/prewarm/stop HTTP/1.1\r\n"
+        + hosts
+        + b"X-CSRF-Token: "
+        + handler.csrf_token.encode()
+        + b"\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    )
+    with connect(port) as sock:
+        sock.sendall(request)
+        status, _headers, _body, _leftover = read_response(sock)
+    assert status == 403
+    assert not handler.prewarm_stop.is_set()
+
+
+# ---------- job runner failure paths ----------
+
+
+def test_pump_thread_failure_leaves_no_running_job(monkeypatch):
+    import subprocess
+
+    from file_index import jobs as jobs_mod
+
+    real_popen = subprocess.Popen
+    procs = []
+
+    def popen(*a, **k):
+        proc = real_popen(*a, **k)
+        procs.append(proc)
+        return proc
+
+    pump_fails = {"on": True}
+    real_thread_start = threading.Thread.start
+
+    def thread_start(self):
+        if pump_fails["on"] and self.name.startswith("job-"):
+            raise RuntimeError("can't start new thread")
+        return real_thread_start(self)
+
+    monkeypatch.setattr(jobs_mod, "_cli_argv", lambda args: ["sleep", "30"])
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", popen)
+    monkeypatch.setattr(threading.Thread, "start", thread_start)
+    runner = JobRunner()
+    try:
+        with pytest.raises(JobError, match="could not start scan"):
+            runner.start("scan")
+        assert runner.active() is None
+        [job] = runner.list()
+        assert job["running"] is False
+        assert job["returncode"] == -1
+        assert procs[0].wait(timeout=5) is not None
+
+        pump_fails["on"] = False
+        monkeypatch.setattr(jobs_mod, "_cli_argv", lambda args: ["echo", *args])
+        assert runner.start("scan").name == "scan"
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+def test_start_after_shutdown_is_refused(monkeypatch):
+    from file_index import jobs as jobs_mod
+
+    calls = []
+
+    def popen(*a, **k):
+        calls.append(a)
+        raise OSError("must not launch")
+
+    monkeypatch.setattr(jobs_mod.subprocess, "Popen", popen)
+    runner = JobRunner()
+    runner.shutdown()
+    with pytest.raises(JobError, match="shutting down"):
+        runner.start("scan")
+    assert calls == []
+    assert runner.list() == []

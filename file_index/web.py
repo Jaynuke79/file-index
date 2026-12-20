@@ -1,21 +1,27 @@
 """Local web viewer for the index: browse files alongside their captions.
 
-Read-only: the server opens the DB in read-only mode (safe to run while
-`scan`/`deep` are working) and only ever serves files that are in the index.
-Binds to localhost by default; nothing is exposed beyond the machine.
+The server opens the DB in read-only mode (safe to run while `scan`/`deep`
+are working) and only ever serves files that are in the index. It binds
+loopback addresses only and refuses anything else, because nothing it serves
+is authenticated.
 """
 
 from __future__ import annotations
 
+import hmac
+import ipaddress
 import json
 import logging
 import mimetypes
 import os
 import re
+import socket
 import sqlite3
 import sys
 import threading
 import webbrowser
+from collections.abc import Callable
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -585,15 +591,62 @@ def _prewarm_previews(
 # ---------- HTTP ----------
 
 
-def is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        import ipaddress
+class NonLoopbackBindError(ValueError):
+    pass
 
-        return ipaddress.ip_address(host.strip("[]")).is_loopback
+
+@dataclass(frozen=True)
+class BindAddress:
+    bind_host: str
+    family: socket.AddressFamily
+    url_host: str
+
+
+_LOOPBACK_V4 = ipaddress.IPv4Network("127.0.0.0/8")
+_LOOPBACK_V6 = ipaddress.IPv6Address("::1")
+LOOPBACK_HELP = "localhost, 127.0.0.0/8 or ::1"
+
+
+def parse_loopback_bind(host: str) -> BindAddress:
+    """Map a --host value onto a loopback bind, or refuse it.
+
+    An explicit allow-list rather than `ipaddress.is_loopback`: `localhost` is
+    bound as the literal 127.0.0.1 (never resolved), IPv4 must be a dotted
+    quad, and IPv6 must be exactly ::1 with no zone. Mapped addresses, zone
+    ids and inet_aton shorthands such as 127.1 are refused.
+    """
+    refusal = f"{host!r} is not a loopback address ({LOOPBACK_HELP})"
+    if not host.isascii():
+        raise NonLoopbackBindError(refusal)
+    if host.lower() == "localhost":
+        return BindAddress("127.0.0.1", socket.AF_INET, "127.0.0.1")
+    bracketed = host.startswith("[") and host.endswith("]")
+    literal = host[1:-1] if bracketed else host
+    if "%" in literal:
+        raise NonLoopbackBindError(refusal)
+    try:
+        addr = ipaddress.ip_address(literal)
+    except ValueError:
+        raise NonLoopbackBindError(refusal) from None
+    if isinstance(addr, ipaddress.IPv4Address):
+        if not bracketed and addr in _LOOPBACK_V4:
+            return BindAddress(str(addr), socket.AF_INET, str(addr))
+        raise NonLoopbackBindError(refusal)
+    if addr.ipv4_mapped is not None:
+        raise NonLoopbackBindError(f"{host!r} is an IPv4-mapped address; use 127.0.0.1")
+    if addr == _LOOPBACK_V6 and addr.scope_id is None:
+        return BindAddress("::1", socket.AF_INET6, "[::1]")
+    raise NonLoopbackBindError(refusal)
+
+
+def _is_loopback_address(address: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(address)
     except ValueError:
         return False
+    if isinstance(addr, ipaddress.IPv4Address):
+        return addr in _LOOPBACK_V4
+    return addr == _LOOPBACK_V6 and addr.scope_id is None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -603,21 +656,24 @@ class Handler(BaseHTTPRequestHandler):
     previews: PreviewManager
     prewarm_state: PrewarmState
     prewarm_stop: threading.Event
-    # When set, requests whose Host header is not listed get 403. This is the
-    # standard DNS-rebinding defense for localhost servers: a malicious site
-    # rebinding its hostname to 127.0.0.1 sends its own domain as Host and can
-    # otherwise read the whole index cross-origin. None = no filtering (used
-    # for non-loopback binds, which are network-exposed by explicit choice).
-    allowed_hosts: set[str] | None = None
-    # Control-panel state. Writes are refused outright unless `writable` (set
-    # only for loopback binds) and gated on a token minted at server start and
-    # embedded in the page — a rebinding attacker cannot read the page to learn
-    # it, so blind cross-origin POSTs fail even if a Host check were bypassed.
+    # Requests whose Host header is not listed get 403. This is the standard
+    # DNS-rebinding defense for localhost servers: a malicious site rebinding
+    # its hostname to 127.0.0.1 sends its own domain as Host and could
+    # otherwise read the whole index cross-origin. Empty until make_server
+    # fills it, so an unconfigured handler refuses everything.
+    allowed_hosts: frozenset[str] = frozenset()
+    # Writes are gated on a token minted at server start and embedded in the
+    # page: a rebinding attacker cannot read the page to learn it, so blind
+    # cross-origin POSTs fail even if the Host check were bypassed. An empty
+    # token refuses every write.
     config: Config | None = None
     jobs = None
     csrf_token: str = ""
-    writable: bool = False
     protocol_version = "HTTP/1.1"
+    # Set per request when this response must end the connection: every POST,
+    # and any GET that declares a body (which the GET handlers never read, so
+    # keeping the connection would parse that body as the next request).
+    _closing: bool = False
 
     def log_message(self, fmt: str, *args) -> None:  # route to logging, not stderr
         log.debug("%s " + fmt, self.address_string(), *args)
@@ -635,15 +691,50 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, status: int, msg: str) -> None:
         self._json({"error": msg}, status=status)
 
-    def _host_ok(self) -> bool:
-        if self.allowed_hosts is None:
+    def end_headers(self) -> None:
+        if self._closing:
+            self.send_header("Connection", "close")
+        super().end_headers()
+
+    def _close_after_response(self) -> None:
+        self.close_connection = True
+        self._closing = True
+
+    def _declares_body(self) -> bool:
+        if self.headers.get_all("Transfer-Encoding") is not None:
             return True
-        host = (self.headers.get("Host") or "").strip().lower()
-        return host in self.allowed_hosts
+        lengths = self.headers.get_all("Content-Length") or []
+        return lengths not in ([], ["0"])
+
+    def _host_ok(self) -> bool:
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1:
+            return False
+        return hosts[0].strip().lower() in self.allowed_hosts
+
+    def _csrf_ok(self) -> bool:
+        sent = self.headers.get("X-CSRF-Token", "")
+        if not self.csrf_token or not isinstance(sent, str):
+            return False
+        return hmac.compare_digest(
+            sent.encode("latin-1", errors="replace"), self.csrf_token.encode()
+        )
 
     def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0:
+        # http.server cannot decode chunked bodies, and any other doubt about
+        # the length means the body was not read: refusing keeps an unread
+        # body from running the request as if it were empty.
+        if self.headers.get_all("Transfer-Encoding") is not None:
+            raise ValueError("Transfer-Encoding is not supported; send Content-Length")
+        lengths = self.headers.get_all("Content-Length") or []
+        if not lengths:
+            return {}
+        if len(lengths) > 1:
+            raise ValueError("more than one Content-Length header")
+        if not re.fullmatch(r"[0-9]+", lengths[0]):
+            raise ValueError("Content-Length must be a non-negative decimal integer")
+        length = int(lengths[0])
+        if length == 0:
             return {}
         if length > 1 << 20:
             raise ValueError("request body too large")
@@ -659,6 +750,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- routing --
 
     def do_GET(self) -> None:  # http.server API
+        if self._declares_body():
+            self._close_after_response()
         try:
             self._route()
         except (BrokenPipeError, ConnectionResetError):
@@ -674,16 +767,14 @@ class Handler(BaseHTTPRequestHandler):
         from .control import SettingsError
         from .jobs import JobError
 
+        # Closing is the one rule that covers every exit below: a body left
+        # unread by a rejection (or framed in a way http.server cannot read,
+        # such as chunked) is never parsed as a second request.
+        self._close_after_response()
         try:
             if not self._host_ok():
                 return self._error(403, "forbidden Host header")
-            if not self.writable:
-                return self._error(
-                    403,
-                    "this server is read-only: settings and jobs are disabled when "
-                    "bound to a non-loopback address",
-                )
-            if self.headers.get("X-CSRF-Token", "") != self.csrf_token:
+            if not self._csrf_ok():
                 return self._error(403, "missing or stale CSRF token — reload the page")
             self._route_post()
         except (BrokenPipeError, ConnectionResetError):
@@ -724,7 +815,7 @@ class Handler(BaseHTTPRequestHandler):
             self.prewarm_stop.set()
             return self._json(self.prewarm_state.snapshot())
         if parts == ["api", "jobs"]:
-            job = self.jobs.start(body.get("name", ""), body.get("args") or [])
+            job = self.jobs.start(_job_name(body))
             return self._json(job.summary(), status=201)
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "stop":
             if not parts[2].isdigit():
@@ -741,10 +832,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in url.path.split("/") if p]
 
         if not parts:
-            page = WEB_UI.replace("__CSRF_TOKEN__", self.csrf_token).replace(
-                "__WRITABLE__", "true" if self.writable else "false"
-            )
-            body = page.encode()
+            body = WEB_UI.replace("__CSRF_TOKEN__", self.csrf_token).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -753,9 +841,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["api", "settings"]:
             from .control import settings_payload
 
-            payload = settings_payload(self.config)
-            payload["writable"] = self.writable
-            self._json(payload)
+            self._json(settings_payload(self.config))
         elif parts == ["api", "fs"]:
             from .control import list_directory
 
@@ -766,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["api", "status"]:
             self._json(self.store.status())
         elif parts == ["api", "jobs"]:
-            self._json({"jobs": self.jobs.list(), "writable": self.writable})
+            self._json({"jobs": self.jobs.list()})
         elif len(parts) == 3 and parts[:2] == ["api", "jobs"] and parts[2].isdigit():
             job = self.jobs.get(int(parts[2]))
             if job is None:
@@ -891,6 +977,22 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
 
 
+def _job_name(body: dict) -> str:
+    """A job request is exactly {"name": <str>}. Client-supplied arguments are
+    refused rather than dropped: silently ignoring `--dry-run` would run the
+    real thing."""
+    if "args" in body:
+        raise ValueError("job arguments are not accepted")
+    if set(body) != {"name"}:
+        unexpected = sorted(set(body) - {"name"})
+        raise ValueError(
+            f"unexpected keys in job request: {unexpected}" if unexpected else "missing job name"
+        )
+    if not isinstance(body["name"], str):
+        raise ValueError("job name must be a string")  # noqa: TRY004 — mapped to HTTP 400
+    return body["name"]
+
+
 class _QuietServer(ThreadingHTTPServer):
     """ThreadingHTTPServer that doesn't spray tracebacks when a client hangs
     up mid-connection — browsers reset kept-alive sockets constantly (tab
@@ -904,6 +1006,10 @@ class _QuietServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+class _QuietServer6(_QuietServer):
+    address_family = socket.AF_INET6
+
+
 def make_server(
     cfg: Config, host: str = "127.0.0.1", port: int = 8765, prewarm: bool = False
 ) -> ThreadingHTTPServer:
@@ -911,14 +1017,11 @@ def make_server(
 
     from .jobs import JobRunner
 
+    bind = parse_loopback_bind(host)
     thumb_dir = cfg.data_dir / "thumbs"
     thumb_dir.mkdir(parents=True, exist_ok=True)
     preview_dir = cfg.data_dir / "previews"
     preview_dir.mkdir(parents=True, exist_ok=True)
-    # The control panel edits config and launches jobs, so it is enabled only
-    # on a loopback bind. Exposing it on a LAN address would hand anyone who
-    # can reach the port the ability to index arbitrary directories.
-    writable = is_loopback(host)
     handler = type(
         "BoundHandler",
         (Handler,),
@@ -932,13 +1035,24 @@ def make_server(
             "config": cfg,
             "jobs": JobRunner(),
             "csrf_token": secrets.token_urlsafe(32),
-            "writable": writable,
         },
     )
-    server = _QuietServer((host, port), handler)
+    server_class = _QuietServer6 if bind.family == socket.AF_INET6 else _QuietServer
+    server = server_class((bind.bind_host, port), handler)
+    bound_host, actual_port = server.server_address[:2]
+    if not _is_loopback_address(bound_host):
+        server.server_close()
+        raise NonLoopbackBindError(f"{host!r} bound {bound_host!r}, which is not loopback")
+    allowed = set()
+    for h in {"127.0.0.1", "localhost", "[::1]", bind.url_host}:
+        allowed.add(f"{h}:{actual_port}")
+        if actual_port == 80:
+            allowed.add(h)
+    handler.allowed_hosts = frozenset(allowed)
     server.daemon_threads = True
-    server.job_runner = handler.jobs  # so serve() can stop jobs on shutdown
-    server.prewarm_stop = handler.prewarm_stop  # so serve() can halt the pre-warmer
+    server.url = f"http://{bind.url_host}:{actual_port}/"
+    server.job_runner = handler.jobs  # so run_server() can stop jobs on shutdown
+    server.prewarm_stop = handler.prewarm_stop  # so run_server() can halt the pre-warmer
     if prewarm:
         threading.Thread(
             target=_prewarm_previews,
@@ -952,14 +1066,6 @@ def make_server(
             daemon=True,
             name="preview-prewarm",
         ).start()
-    if is_loopback(host):
-        actual_port = server.server_address[1]  # resolved when port=0
-        allowed = set()
-        for h in {"127.0.0.1", "localhost", "[::1]", host.lower()}:
-            allowed.add(f"{h}:{actual_port}")
-            if actual_port == 80:
-                allowed.add(h)
-        handler.allowed_hosts = allowed
     return server
 
 
@@ -969,13 +1075,27 @@ def serve(
     port: int = 8765,
     open_browser: bool = True,
     prewarm: bool = True,
+    announce: Callable[[str], None] | None = None,
 ) -> None:
     server = make_server(cfg, host, port, prewarm=prewarm)
-    url = f"http://{host}:{port}/"
-    log.info("browse UI listening on %s", url)
-    if open_browser:
-        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+    run_server(server, open_browser=open_browser, announce=announce)
+
+
+def run_server(
+    server: ThreadingHTTPServer,
+    open_browser: bool = True,
+    announce: Callable[[str], None] | None = None,
+) -> None:
+    """Serve a bound server until interrupted. Every step after the bind is
+    inside the try, so a failure anywhere still stops jobs, the pre-warmer
+    and transcodes, and closes the socket."""
     try:
+        url = server.url
+        log.info("browse UI listening on %s", url)
+        if announce is not None:
+            announce(url)
+        if open_browser:
+            threading.Timer(0.3, lambda: webbrowser.open(url)).start()
         server.serve_forever()
     except KeyboardInterrupt:
         pass
