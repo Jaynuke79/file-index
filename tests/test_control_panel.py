@@ -101,9 +101,9 @@ def test_update_section_rejects_unknown_and_bad_values(cfg):
         control.update_section(cfg, "deep", {"roots": "/etc"})
     with pytest.raises(SettingsError, match="unknown settings section"):
         control.update_section(cfg, "secrets", {"x": 1})
-    with pytest.raises(SettingsError, match="expected int"):
+    with pytest.raises(SettingsError, match="deep.video_max_scenes must be an integer >= 0"):
         control.update_section(cfg, "deep", {"video_max_scenes": "lots"})
-    with pytest.raises(SettingsError, match="cannot be negative"):
+    with pytest.raises(SettingsError, match="deep.prefetch_files must be an integer between 0"):
         control.update_section(cfg, "deep", {"prefetch_files": -1})
 
 
@@ -719,3 +719,171 @@ def test_start_after_shutdown_is_refused(monkeypatch):
         runner.start("scan")
     assert calls == []
     assert runner.list() == []
+
+
+# ---------- browser-editable settings match what the loader accepts ----------
+
+READONLY_MODELS = ["ollama_url", "whisper"]
+
+
+@pytest.mark.parametrize("field", READONLY_MODELS)
+def test_model_field_not_editable(cfg, field):
+    before = cfg.config_path.read_bytes()
+    with pytest.raises(SettingsError, match=f"models.{field} is not editable"):
+        control.update_section(cfg, "models", {field: "http://192.0.2.1:11434"})
+    assert cfg.config_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("field", READONLY_MODELS)
+def test_model_field_not_editable_over_http(server, field):
+    base, handler, cfg = server
+    before = cfg.config_path.read_bytes()
+    status, body = _req(
+        f"{base}/api/settings/models",
+        "POST",
+        {"values": {field: "org/remote-model"}},
+        {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+    )
+    assert status == 400
+    assert "not editable" in body["error"]
+    assert cfg.config_path.read_bytes() == before
+
+
+def test_settings_payload_lists_readonly_models(cfg):
+    payload = control.settings_payload(cfg)
+    assert payload["editable"]["models"] == ["agent", "vision", "embed"]
+    assert payload["readonly"] == {"models": READONLY_MODELS}
+    assert payload["models"]["ollama_url"] == cfg.models.ollama_url
+    assert payload["models"]["whisper"] == cfg.models.whisper
+
+
+LOADER_GAPS = [
+    ("deep", "newest_first", "garbage"),
+    ("deep", "newest_first", 1),
+    ("deep", "video_max_scenes", True),
+    ("deep", "video_frames_per_scene", 1.9),
+    ("limits", "chunk_tokens", 600.9),
+    ("models", "agent", {"x": 1}),
+    ("models", "agent", ""),
+    ("models", "vision", "   "),
+    ("models", "embed", "name\nwith-newline"),
+    ("models", "agent", "nul\x00name"),
+    ("models", "agent", 7),
+]
+
+LOADER_REFUSALS = [
+    ("deep", "video_frames_per_scene", 5),
+    ("deep", "video_frame_workers", 0),
+    ("deep", "prefetch_files", 1000),
+    ("deep", "video_fallback_interval_s", "nan"),
+    ("deep", "video_fallback_interval_s", 0),
+    ("deep", "whisper_device", "tpu"),
+    ("limits", "chunk_overlap_tokens", 600),
+    ("limits", "max_retries", 0),
+    ("limits", "chunk_tokens", 2.9),
+    ("deep", "prefetch_files", -1),
+    ("deep", "video_max_scenes", "lots"),
+    ("deep", "whisper_compute_type", ["float16"]),
+]
+
+
+def _assert_refused_and_unchanged(cfg, section, field, value):
+    before_file = cfg.config_path.read_bytes()
+    before_cfg = cfg.to_dict()
+    with pytest.raises(SettingsError):
+        control.update_section(cfg, section, {field: value})
+    assert cfg.config_path.read_bytes() == before_file
+    assert cfg.to_dict() == before_cfg
+
+
+@pytest.mark.parametrize(("section", "field", "value"), LOADER_GAPS)
+def test_update_section_rejects_what_loader_rejects(cfg, section, field, value):
+    _assert_refused_and_unchanged(cfg, section, field, value)
+
+
+@pytest.mark.parametrize(("section", "field", "value"), LOADER_REFUSALS)
+def test_update_section_still_refuses_load_errors(cfg, section, field, value):
+    _assert_refused_and_unchanged(cfg, section, field, value)
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"newest_first": "garbage"}, "deep.newest_first must be true or false"),
+        ({"video_frames_per_scene": "5"}, "deep.video_frames_per_scene must be an integer"),
+    ],
+)
+def test_settings_loader_error_is_400(server, values, message):
+    base, handler, cfg = server
+    before = cfg.config_path.read_bytes()
+    status, body = _req(
+        f"{base}/api/settings/deep",
+        "POST",
+        {"values": values},
+        {"Content-Type": "application/json", "X-CSRF-Token": handler.csrf_token},
+    )
+    assert status == 400
+    assert message in body["error"]
+    assert cfg.config_path.read_bytes() == before
+
+
+UI_SHAPED = {
+    "deep": {
+        "newest_first": False,
+        "video_frames_per_scene": "1",
+        "video_fallback_interval_s": "2.5",
+        "whisper_device": "cpu",
+        "whisper_compute_type": "int8",
+        "prefetch_files": "0",
+        "video_frame_workers": "3",
+        "video_max_scenes": "0",
+        "video_dedup_frames": False,
+        "video_dedup_distance": "12",
+        "neighbor_context": "5",
+        "defer_video_summaries": False,
+    },
+    "limits": {
+        "text_size_cap": "2000",
+        "chunk_tokens": "300",
+        "chunk_overlap_tokens": "20",
+        "max_retries": "5",
+        "max_file_size": "12345",
+    },
+    "models": {"agent": "agent-x:1b", "vision": "vision-y:2b", "embed": "embed-z"},
+}
+
+
+@pytest.mark.parametrize("section", sorted(UI_SHAPED))
+def test_update_section_round_trip(cfg, section):
+    patch = UI_SHAPED[section]
+    assert sorted(patch) == sorted(control.settings_payload(cfg)["editable"][section])
+    control.update_section(cfg, section, patch)
+    reloaded = getattr(load_config(cfg.config_path), section)
+    for key, raw in patch.items():
+        expected = raw if isinstance(raw, bool) else type(getattr(reloaded, key))(raw)
+        assert getattr(reloaded, key) == expected, key
+        assert getattr(getattr(cfg, section), key) == expected, key
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "agent\u202ename",
+        "agent\u200bname",
+        "agent\ufeff",
+        "agent\ud800name",
+        "agent\u2028name",
+        "agent\u2029name",
+        " agent",
+        "agent ",
+        "agent\u00a0",
+    ],
+)
+def test_model_name_refuses_invisible_and_padded(cfg, name):
+    _assert_refused_and_unchanged(cfg, "models", "agent", name)
+
+
+@pytest.mark.parametrize("raw", ["/tmp\x00x", "~nosuchuserxyz-file-index-test"])
+def test_list_directory_bad_path_is_settings_error(raw):
+    with pytest.raises(SettingsError):
+        control.list_directory(raw)

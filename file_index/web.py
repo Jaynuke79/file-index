@@ -8,15 +8,17 @@ is authenticated.
 
 from __future__ import annotations
 
+import errno
 import hmac
 import ipaddress
 import json
 import logging
-import mimetypes
 import os
 import re
+import secrets
 import socket
 import sqlite3
+import stat
 import sys
 import threading
 import webbrowser
@@ -40,6 +42,51 @@ PAGE_LIMIT_MAX = 200
 # first request and cached in `previews/`, mirroring the `thumbs/` cache.
 PREVIEW_IMAGE_EXTS = {".heic"}
 PREVIEW_VIDEO_EXTS = {".mov"}
+
+# /media sends these suffixes inline with a fixed type. Everything else goes
+# out as an octet-stream attachment: the type never comes from the host's
+# mimetypes database, so an indexed .html or .xml is never rendered as a page.
+MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".jfif": "image/jpeg",
+    ".jpe": "image/jpeg",
+    ".png": "image/png",
+    ".apng": "image/apng",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".svg": "image/svg+xml",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".weba": "audio/webm",
+    ".wma": "audio/x-ms-wma",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".ogv": "video/ogg",
+    ".3gp": "video/3gpp",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".mpg": "video/mpeg",
+    ".mpeg": "video/mpeg",
+    ".wmv": "video/x-ms-wmv",
+}
+
+# Every response is a sandboxed document that no site may frame; only the app
+# page itself runs scripts. Media loaded by <img>/<video> ignores the sandbox.
+DEFAULT_CSP = "sandbox; frame-ancestors 'none'"
+APP_PAGE_CSP = "frame-ancestors 'none'"
 
 # Stages that hold a human-readable caption, in preference order. The first
 # four are "real" captions (used for the captioned-only filter/count);
@@ -541,16 +588,35 @@ class PrewarmState:
             return dict(self._d)
 
 
-def missing_previews(store: Store, preview_dir: Path) -> list[tuple[Path, Path]]:
-    """(source, cache path) for every live video whose browser-native preview
-    is not built yet. Newest first — the most likely to be browsed."""
+def still_indexed_in_roots(cfg: Config | None, src: Path) -> bool:
+    """Is the stored path still the file the crawler indexed, inside a root?
+
+    The crawler skips symlinks and stores resolved paths, so a path that no
+    longer resolves to itself has been swapped (for a symlink, or through a
+    parent directory) and is refused even if the new target is in a root.
+    Raises OSError if src does not exist."""
+    if cfg is None or not cfg.roots:
+        return False
+    real = src.resolve(strict=True)
+    return real == src and cfg.is_within_roots(real)
+
+
+def missing_previews(
+    store: Store, preview_dir: Path, cfg: Config | None
+) -> list[tuple[Path, Path]]:
+    """(source, cache path) for every live video inside the current roots
+    whose browser-native preview is not built yet. Newest first — the most
+    likely to be browsed."""
     preview_dir.mkdir(parents=True, exist_ok=True)
     todo = []
     for r in store.db.execute(
         "SELECT id, path FROM files WHERE deleted=0 AND kind='video' ORDER BY mtime DESC"
     ):
         src = Path(r["path"])
-        if not src.is_file():
+        try:
+            if not still_indexed_in_roots(cfg, src) or not src.is_file():
+                continue
+        except OSError:
             continue
         out = preview_path(preview_dir, r["id"], src)
         if out is not None and not out.exists():
@@ -564,11 +630,12 @@ def _prewarm_previews(
     previews: PreviewManager,
     stop: threading.Event,
     state: PrewarmState,
+    cfg: Config | None,
 ) -> None:
     """Build every missing video preview in the background so first views are
     instant. Deep runs the same work as its last step (see cli.deep); this
     thread mops up whatever is still missing when browse starts."""
-    todo = missing_previews(store, preview_dir)
+    todo = missing_previews(store, preview_dir, cfg)
     if not todo:
         return
     log.info("pre-warming %d video preview(s) in the background", len(todo))
@@ -674,6 +741,9 @@ class Handler(BaseHTTPRequestHandler):
     # and any GET that declares a body (which the GET handlers never read, so
     # keeping the connection would parse that body as the next request).
     _closing: bool = False
+    # Set only by the app page emitter and consumed by end_headers, so it never
+    # outlives one response on a kept-alive connection.
+    _app_page: bool = False
 
     def log_message(self, fmt: str, *args) -> None:  # route to logging, not stderr
         log.debug("%s " + fmt, self.address_string(), *args)
@@ -692,6 +762,11 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": msg}, status=status)
 
     def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        csp = APP_PAGE_CSP if self._app_page else DEFAULT_CSP
+        self._app_page = False
+        self.send_header("Content-Security-Policy", csp)
         if self._closing:
             self.send_header("Connection", "close")
         super().end_headers()
@@ -739,13 +814,25 @@ class Handler(BaseHTTPRequestHandler):
         if length > 1 << 20:
             raise ValueError("request body too large")
         raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ValueError("request body ended before its Content-Length")
         try:
-            data = json.loads(raw or b"{}")
+            data = json.loads(raw)
         except json.JSONDecodeError as e:
             raise ValueError(f"invalid JSON body: {e}") from e
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")  # noqa: TRY004 — callers map ValueError to HTTP 400
         return data
+
+    def _internal_error(self) -> None:
+        """500 without the exception text, which can hold paths; the detail
+        goes to the log under the same reference."""
+        ref = secrets.token_hex(4)
+        log.exception("request failed [%s]: %s", ref, self.path)
+        try:
+            self._error(500, f"internal error (ref {ref}), see the browse log")
+        except OSError:
+            pass
 
     # -- routing --
 
@@ -756,12 +843,8 @@ class Handler(BaseHTTPRequestHandler):
             self._route()
         except (BrokenPipeError, ConnectionResetError):
             pass
-        except Exception as e:  # keep the server alive
-            log.exception("request failed: %s", self.path)
-            try:
-                self._error(500, str(e))
-            except OSError:
-                pass
+        except Exception:  # noqa: BLE001 — keep the server alive; _internal_error logs it
+            self._internal_error()
 
     def do_POST(self) -> None:  # http.server API
         from .control import SettingsError
@@ -781,12 +864,8 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except (SettingsError, JobError, ValueError) as e:
             self._error(400, str(e))
-        except Exception as e:  # keep the server alive
-            log.exception("write request failed: %s", self.path)
-            try:
-                self._error(500, str(e))
-            except OSError:
-                pass
+        except Exception:  # noqa: BLE001 — keep the server alive; _internal_error logs it
+            self._internal_error()
 
     def _route_post(self) -> None:
         from . import control
@@ -836,6 +915,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self._app_page = True
             self.end_headers()
             self.wfile.write(body)
         elif parts == ["api", "settings"]:
@@ -843,11 +923,11 @@ class Handler(BaseHTTPRequestHandler):
 
             self._json(settings_payload(self.config))
         elif parts == ["api", "fs"]:
-            from .control import list_directory
+            from . import control
 
             try:
-                self._json(list_directory(qs.get("path", [""])[0] or None))
-            except Exception as e:  # noqa: BLE001 — surfaced to the picker
+                self._json(control.list_directory(qs.get("path", [""])[0] or None))
+            except control.SettingsError as e:
                 self._error(400, str(e))
         elif parts == ["api", "status"]:
             self._json(self.store.status())
@@ -890,14 +970,67 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- file serving --
 
-    def _serve_thumb(self, file_id: int) -> None:
+    def _open_indexed(self, file_id: int) -> tuple[Path, str, int, os.stat_result] | None:
+        """Open an indexed file for serving, or send the refusal and return
+        None. The caller owns the returned fd.
+
+        The stored path must still resolve to itself inside a root before
+        anything is opened; the open refuses a final symlink and never blocks
+        on a FIFO; and after the open the path must still resolve to itself
+        and name the opened inode, which catches a single swap in between."""
+        if self.config is None or not self.config.roots:
+            self._error(403, "file is outside the indexed roots")
+            return None
         info = self.store.file_path(file_id)
         if info is None:
-            return self._error(404, "unknown file id")
+            self._error(404, "unknown file id")
+            return None
         src, kind = info
-        if not src.exists():
-            return self._error(404, "file missing on disk")
-        out = self.thumb_dir / f"{file_id}-{int(src.stat().st_mtime)}.jpg"
+        try:
+            inside = still_indexed_in_roots(self.config, src)
+        except OSError:
+            self._error(404, "file missing on disk")
+            return None
+        if not inside:
+            self._error(403, "file is outside the indexed roots")
+            return None
+        try:
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError as e:
+            if e.errno == errno.ELOOP:
+                self._error(403, "file changed while opening")
+            else:
+                self._error(404, "file missing on disk")
+            return None
+        refusal = None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                refusal = (404, "file missing on disk")
+            else:
+                try:
+                    same = src.resolve(strict=True) == src
+                    now = os.stat(src)
+                except OSError:
+                    same = False
+                if not same or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+                    refusal = (403, "file changed while opening")
+        except BaseException:
+            os.close(fd)
+            raise
+        if refusal is not None:
+            os.close(fd)
+            self._error(*refusal)
+            return None
+        return src, kind, fd, st
+
+    def _serve_thumb(self, file_id: int) -> None:
+        opened = self._open_indexed(file_id)
+        if opened is None:
+            return None
+        src, kind, fd, st = opened
+        os.close(fd)
+        out = self.thumb_dir / f"{file_id}-{int(st.st_mtime)}.jpg"
         if not out.exists() and _make_thumb(src, kind, out) is None:
             return self._error(404, "no thumbnail for this type")
         data = out.read_bytes()
@@ -907,37 +1040,41 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "max-age=86400")
         self.end_headers()
         self.wfile.write(data)
+        return None
 
     def _serve_preview_status(self, file_id: int) -> None:
         """Poll target for the UI: is this file's preview ready? Kicks off a
         background transcode on first ask, so the media request that follows
         a "ready" answer is served straight from the cache."""
-        info = self.store.file_path(file_id)
-        if info is None:
-            return self._error(404, "unknown file id")
-        src, _kind = info
-        if not src.is_file():
-            return self._error(404, "file missing on disk")
+        opened = self._open_indexed(file_id)
+        if opened is None:
+            return None
+        src, _kind, fd, _st = opened
+        os.close(fd)
         out = preview_path(self.preview_dir, file_id, src)
         if out is None:  # browser-native, media/ serves the original
             return self._json({"status": "ready"})
-        self._json({"status": self.previews.status_and_kick(src, out)})
+        return self._json({"status": self.previews.status_and_kick(src, out)})
 
     def _serve_media(self, file_id: int) -> None:
-        info = self.store.file_path(file_id)
-        if info is None:
-            return self._error(404, "unknown file id")
-        src, _kind = info
-        if not src.is_file():
-            return self._error(404, "file missing on disk")
-        ctype = mimetypes.guess_type(src.name)[0] or "application/octet-stream"
-        out = preview_path(self.preview_dir, file_id, src)
-        if out is not None:
-            if self.previews.ensure(src, out) is None:
-                return self._error(404, "preview unavailable for this file")
-            src = out
-            ctype = "image/jpeg" if out.suffix == ".jpg" else "video/mp4"
-        size = src.stat().st_size
+        opened = self._open_indexed(file_id)
+        if opened is None:
+            return None
+        src, _kind, fd, st = opened
+        with os.fdopen(fd, "rb") as fh:
+            out = preview_path(self.preview_dir, file_id, src)
+            if out is None:
+                ctype = MEDIA_TYPES.get(src.suffix.lower())
+                return self._send_ranged(
+                    fh, st.st_size, ctype or "application/octet-stream", ctype is None
+                )
+        if self.previews.ensure(src, out) is None:
+            return self._error(404, "preview unavailable for this file")
+        ctype = "image/jpeg" if out.suffix == ".jpg" else "video/mp4"
+        with out.open("rb") as fh:
+            return self._send_ranged(fh, os.fstat(fh.fileno()).st_size, ctype, False)
+
+    def _send_ranged(self, fh, size: int, ctype: str, attachment: bool) -> None:
         start, end = 0, size - 1
         status = 200
         m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", ""))
@@ -955,26 +1092,29 @@ class Handler(BaseHTTPRequestHandler):
             if start >= size:
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{size}")
+                if attachment:
+                    self.send_header("Content-Disposition", "attachment")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
         length = end - start + 1
         self.send_response(status)
         self.send_header("Content-Type", ctype)
+        if attachment:
+            self.send_header("Content-Disposition", "attachment")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
-        with src.open("rb") as fh:
-            fh.seek(start)
-            remaining = length
-            while remaining > 0:
-                chunk = fh.read(min(1 << 16, remaining))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                remaining -= len(chunk)
+        fh.seek(start)
+        remaining = length
+        while remaining > 0:
+            chunk = fh.read(min(1 << 16, remaining))
+            if not chunk:
+                break
+            self.wfile.write(chunk)
+            remaining -= len(chunk)
 
 
 def _job_name(body: dict) -> str:
@@ -1013,8 +1153,6 @@ class _QuietServer6(_QuietServer):
 def make_server(
     cfg: Config, host: str = "127.0.0.1", port: int = 8765, prewarm: bool = False
 ) -> ThreadingHTTPServer:
-    import secrets
-
     from .jobs import JobRunner
 
     bind = parse_loopback_bind(host)
@@ -1062,6 +1200,7 @@ def make_server(
                 handler.previews,
                 handler.prewarm_stop,
                 handler.prewarm_state,
+                cfg,
             ),
             daemon=True,
             name="preview-prewarm",

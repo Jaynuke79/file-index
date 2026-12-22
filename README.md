@@ -200,7 +200,22 @@ The UI is also a control panel: the settings tab edits roots, excludes,
 models, deep tuning, and limits in `config.yaml`, and the jobs tab launches
 and stops `scan`, `deep`, `reindex`, and `purge` (one at a time — they share
 the index and GPU). Writes are gated on a per-start CSRF token, and every
-write closes its connection after the response.
+write closes its connection after the response. Each edit is checked by the
+same rules `load_config` applies, so the browser cannot save a config that the
+next `scan`, `deep` or `browse` would refuse. `models.ollama_url` and
+`models.whisper` are shown read-only and can be changed only in `config.yaml`:
+the first decides where indexed content is sent, and the second can name a
+model to download.
+
+`/media` serves images, audio and video inline from a fixed list of file
+types; any other indexed file is sent as a download, never rendered as a page.
+Every response with HTTP headers carries `X-Content-Type-Options: nosniff`, a
+same-origin `Cross-Origin-Resource-Policy`, and a `Content-Security-Policy`
+that sandboxes it and forbids framing (the app page itself is not sandboxed,
+but cannot be framed either). The exception is the bare, header-less HTTP/0.9
+style error that Python's `http.server` sends for a request line it cannot
+parse at all. A server error answers with a short reference and logs the
+detail under it.
 
 The server accepts only loopback `Host` headers and answers 403 otherwise, so a
 website you visit cannot DNS-rebind to `127.0.0.1:8765` and read your index.
@@ -213,6 +228,13 @@ the `Host` check includes the port:
 ## Safety model
 
 - Only whitelisted roots are ever read; every agent/organize path is checked.
+  `browse` re-checks the roots on every `/media`, `/thumb` and `/api/preview`
+  request and refuses a file whose indexed path now resolves anywhere else,
+  such as through a symlink swapped in after indexing.
+- Loopback is not authentication. Any process or user on the same machine can
+  load the UI, read the per-start token from the page, and use every endpoint,
+  including adding roots and starting jobs. Run `browse` only on a machine
+  whose other local accounts you trust, and stop it when not in use.
 - v1 performs **no destructive operations**. `organize` is read-only by default;
   `--apply` performs moves/renames only, after an interactive confirmation.
   Deletion is not implemented anywhere (proposals may only *flag* candidates).
@@ -264,9 +286,9 @@ agent CLI ← search/organize tools ← index
 .venv/bin/pytest
 ```
 
-842 tests, no GPU or network required — models and Whisper are mocked, and the
+974 tests, no GPU or network required — models and Whisper are mocked, and the
 7 tests that need real ffmpeg generate their own clips and skip when it is
-absent (835 pass and 7 skip without it).
+absent (967 pass and 7 skip without it).
 
 - **Indexing**: crawler incremental logic (unchanged/modified/moved/deleted,
   excludes, symlinks), chunking, queue kill/resume, tier-2 priority ordering,
@@ -280,8 +302,10 @@ absent (835 pass and 7 skip without it).
   traversal and symlinks leaving a root), `organize` plan filtering and
   `--apply` guards, audit-log integrity, and `purge`.
 - **Interfaces**: the browse Store/HTTP endpoints (search, ranges, thumbnails,
-  HEIC/MOV previews, pre-warm status/stop, Host validation), the control panel
-  (settings writes, the job runner, CSRF gating), `reindex` version comparison
+  HEIC/MOV previews, pre-warm status/stop, Host validation, media types and
+  security headers, the per-request root re-check against symlink and
+  directory swaps), the control panel (settings writes checked by the loader's
+  rules, read-only model fields, the job runner, CSRF gating), `reindex` version comparison
   and routing, and the watcher.
 - **Config writes**: CLI and browser edits never overwrite each other, failed
   writes leave the old file and no temporary file, the lock, file mode and
