@@ -1394,3 +1394,62 @@ def test_post_body_shorter_than_content_length_is_refused(media, sent):
         status, _headers, body, _ = read_response(sock)
     assert status == 400, body
     assert not media.handler.prewarm_stop.is_set()
+
+
+@pytest.mark.parametrize("swap", ["final", "parent"])
+def test_swap_between_check_and_open_refused(media, monkeypatch, swap):
+    secret = b"OUTSIDE-BYTES"
+    outside_file = media.outside / "pic.png"
+    outside_file.write_bytes(secret)
+    outside_ino = outside_file.stat().st_ino
+    fid = media.add("sub/pic.png", _png_bytes(), "image", "image/png")
+    real_open = os.open
+    opened_inodes = []
+    swapped = []
+
+    def racing_open(path, *a, **k):
+        if not swapped and os.fspath(path).endswith("sub/pic.png"):
+            swapped.append(swap)
+            if swap == "final":
+                _swap_for_symlink(media.root / "sub" / "pic.png", outside_file)
+            else:
+                (media.root / "sub").rename(media.root.parent / "moved")
+                (media.root / "sub").symlink_to(media.outside, target_is_directory=True)
+        fd = real_open(path, *a, **k)
+        opened_inodes.append(os.fstat(fd).st_ino)
+        return fd
+
+    monkeypatch.setattr(os, "open", racing_open)
+    status, _, body = media.request(f"/media/{fid}")
+    assert swapped == [swap]
+    assert status == 403
+    assert secret not in body
+    if swap == "final":
+        assert outside_ino not in opened_inodes
+
+
+def test_refused_swaps_open_nothing(media, monkeypatch):
+    excluded = media.root / "secret" / "hidden.png"
+    excluded.parent.mkdir()
+    excluded.write_bytes(_png_bytes())
+    final_swap = media.add("pic.png", _png_bytes(), "image", "image/png")
+    _swap_for_symlink(media.root / "pic.png", excluded)
+    parent_swap = media.add("sub/pic.png", _png_bytes(), "image", "image/png")
+    (media.root / "sub").rename(media.root / "moved")
+    (media.root / "sub").symlink_to(media.root / "moved", target_is_directory=True)
+    opened = []
+    real_open = os.open
+    monkeypatch.setattr(
+        os, "open", lambda path, *a, **k: opened.append(os.fspath(path)) or real_open(path, *a, **k)
+    )
+    for fid in (final_swap, parent_swap):
+        for url in ENDPOINTS.values():
+            assert media.request(url.format(fid))[0] == 403
+    assert [p for p in opened if p.endswith("pic.png")] == []
+
+
+@pytest.mark.parametrize("path", ["/tmp%00x", "~nosuchuserxyz-file-index-test"])
+def test_fs_bad_path_is_400(media, path):
+    status, _, data = media.request("/api/fs?path=" + path)
+    assert status == 400, data
+    assert b"internal error" not in data

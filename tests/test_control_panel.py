@@ -863,3 +863,27 @@ def test_update_section_round_trip(cfg, section):
         expected = raw if isinstance(raw, bool) else type(getattr(reloaded, key))(raw)
         assert getattr(reloaded, key) == expected, key
         assert getattr(getattr(cfg, section), key) == expected, key
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "agent\u202ename",
+        "agent\u200bname",
+        "agent\ufeff",
+        "agent\ud800name",
+        "agent\u2028name",
+        "agent\u2029name",
+        " agent",
+        "agent ",
+        "agent\u00a0",
+    ],
+)
+def test_model_name_refuses_invisible_and_padded(cfg, name):
+    _assert_refused_and_unchanged(cfg, "models", "agent", name)
+
+
+@pytest.mark.parametrize("raw", ["/tmp\x00x", "~nosuchuserxyz-file-index-test"])
+def test_list_directory_bad_path_is_settings_error(raw):
+    with pytest.raises(SettingsError):
+        control.list_directory(raw)

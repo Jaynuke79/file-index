@@ -209,10 +209,12 @@ model to download.
 
 `/media` serves images, audio and video inline from a fixed list of file
 types; any other indexed file is sent as a download, never rendered as a page.
-Every response carries `X-Content-Type-Options: nosniff`, a same-origin
-`Cross-Origin-Resource-Policy`, and a `Content-Security-Policy` that sandboxes
-it and forbids framing (the app page itself is not sandboxed, but cannot be
-framed either). A server error answers with a short reference and logs the
+Every response with HTTP headers carries `X-Content-Type-Options: nosniff`, a
+same-origin `Cross-Origin-Resource-Policy`, and a `Content-Security-Policy`
+that sandboxes it and forbids framing (the app page itself is not sandboxed,
+but cannot be framed either). The exception is the bare, header-less HTTP/0.9
+style error that Python's `http.server` sends for a request line it cannot
+parse at all. A server error answers with a short reference and logs the
 detail under it.
 
 The server accepts only loopback `Host` headers and answers 403 otherwise, so a
@@ -284,9 +286,9 @@ agent CLI ← search/organize tools ← index
 .venv/bin/pytest
 ```
 
-958 tests, no GPU or network required — models and Whisper are mocked, and the
+974 tests, no GPU or network required — models and Whisper are mocked, and the
 7 tests that need real ffmpeg generate their own clips and skip when it is
-absent (835 pass and 7 skip without it).
+absent (967 pass and 7 skip without it).
 
 - **Indexing**: crawler incremental logic (unchanged/modified/moved/deleted,
   excludes, symlinks), chunking, queue kill/resume, tier-2 priority ordering,

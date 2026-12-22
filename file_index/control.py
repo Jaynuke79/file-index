@@ -74,13 +74,20 @@ def settings_payload(cfg: Config) -> dict:
     }
 
 
+_INVISIBLE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
+
+
 def _model_name(key: str, value: object) -> str:
     if (
         not isinstance(value, str)
-        or not value.strip()
-        or any(unicodedata.category(c) == "Cc" for c in value)
+        or not value
+        or value != value.strip()
+        or any(unicodedata.category(c) in _INVISIBLE_CATEGORIES for c in value)
     ):
-        raise SettingsError(f"{key} must be a non-empty name without control characters")
+        raise SettingsError(
+            f"{key} must be a non-empty name without surrounding spaces or invisible "
+            "or control characters"
+        )
     return value
 
 
@@ -205,12 +212,12 @@ def list_directory(raw: str | None) -> dict:
     """Directory listing for the root picker: subdirectories only, never file
     contents. Used to choose a folder to index, so it is deliberately not
     limited to the existing roots — but it returns names, not data."""
-    p = Path(raw).expanduser() if raw else Path.home()
     try:
-        p = p.resolve()
-    except OSError as e:
-        raise SettingsError(f"{raw}: {e}") from e
-    if not p.is_dir():
+        p = (Path(raw).expanduser() if raw else Path.home()).resolve()
+        is_dir = p.is_dir()
+    except (OSError, RuntimeError, ValueError) as e:
+        raise SettingsError(f"{raw!r} is not a usable directory path: {e}") from e
+    if not is_dir:
         raise SettingsError(f"{p} is not a directory")
     entries = []
     try:
